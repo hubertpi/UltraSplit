@@ -7,6 +7,8 @@ import St from 'gi://St';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import {centeredX, half, sideOf} from './geometry.js';
+import {Placements, restoreFrame} from './placements.js';
+import {SharedPanel} from './systemTray.js';
 import {Taskbar} from './taskbar.js';
 
 // Keep Mutter's maximized state and saved restore rectangle. Only change
@@ -37,14 +39,19 @@ class UltraSplitConstraint extends GObject.Object {
 export default class UltraSplit extends Extension {
     enable() {
         this._windows = new Map();
+        this._placements = new Placements();
         this._launches = new Map();
         this._tracker = Shell.WindowTracker.get_default();
         this._strip = new St.Widget({layout_manager: new Clutter.FixedLayout()});
         this._bars = [0, 1].map(side => {
-            const bar = new Taskbar(app => this._launch(app, side));
+            const bar = new Taskbar(() => {
+                this._overviewSide = side;
+                Main.overview.toggle();
+            }, (app, fresh) => this._launch(app, side, fresh));
             this._strip.add_child(bar.actor);
             return bar;
         });
+        this._panel = new SharedPanel(this._bars.map(bar => bar.tray.slot));
         Main.layoutManager.addChrome(this._strip, {
             affectsStruts: true, trackFullscreen: true,
         });
@@ -52,10 +59,23 @@ export default class UltraSplit extends Extension {
         Main.layoutManager.connectObject('monitors-changed', () => this._layout(), this._strip);
         Main.overview.connectObject(
             'showing', () => {
-                this._bars.forEach(bar => bar.menu.close());
+                this._bars.forEach(bar => bar.tray.menu.close());
                 this._strip.hide();
             },
-            'hidden', () => this._strip.show(), this._strip);
+            'hidden', () => {
+                this._overviewSide = undefined;
+                this._strip.show();
+            }, this._strip);
+        // Observe actual GNOME launches, without replacing the overview's
+        // activation logic or moving windows selected in the overview.
+        Shell.AppSystem.get_default().connectObject('app-state-changed', (_, app) => {
+            if (this._overviewSide !== undefined && app.state === Shell.AppState.STARTING) {
+                this._launches.set(app.get_id(), {
+                    side: this._overviewSide,
+                    until: GLib.get_monotonic_time() + 10 * GLib.USEC_PER_SEC,
+                });
+            }
+        }, this._strip);
         global.display.connectObject(
             'window-created', (_, w) => this._watch(w),
             'notify::focus-window', () => this._refresh(),
@@ -86,14 +106,19 @@ export default class UltraSplit extends Extension {
         this._refresh();
     }
 
-    _launch(app, side) {
+    _launch(app, side, fresh) {
+        const workspace = global.workspace_manager.get_active_workspace();
+        const local = app.get_windows().find(w => this._windows.get(w)?.side === side &&
+            w.get_monitor() === Main.layoutManager.primaryIndex && w.located_on_workspace(workspace));
+        if (local && !fresh) {
+            Main.activateWindow(local);
+            return;
+        }
         const id = app.get_id();
-        const now = GLib.get_monotonic_time();
-        const queue = (this._launches.get(id) ?? []).filter(item => item.until > now);
-        const existing = !app.can_open_new_window() && app.get_windows().length > 0;
-        if (!existing) {
-            queue.push({side, until: now + 10 * GLib.USEC_PER_SEC});
-            this._launches.set(id, queue);
+        if (app.can_open_new_window() || app.get_windows().length === 0) {
+            this._launches.set(id, {
+                side, until: GLib.get_monotonic_time() + 10 * GLib.USEC_PER_SEC,
+            });
         }
         try {
             if (app.can_open_new_window())
@@ -101,8 +126,7 @@ export default class UltraSplit extends Extension {
             else
                 app.activate();
         } catch (error) {
-            if (!existing)
-                queue.pop();
+            this._launches.delete(id);
             Main.notifyError('UltraSplit', error.message);
         }
     }
@@ -120,26 +144,43 @@ export default class UltraSplit extends Extension {
         this._windows.set(w, state);
         state.shown = existing;
         const place = () => {
-            const id = this._tracker.get_window_app(w)?.get_id();
-            const queue = this._launches.get(id);
-            if (!queue)
+            const current = Main.layoutManager.primaryMonitor;
+            if (!current || w.get_monitor() !== current.index || w.skip_taskbar)
                 return;
-            const now = GLib.get_monotonic_time();
-            while (queue.length && queue[0].until < now)
-                queue.shift();
-            if (!queue.length ||
-                !monitor || w.get_monitor() !== monitor.index || w.is_fullscreen())
+            state.monitor = current.index;
+            const app = this._tracker.get_window_app(w);
+            const saved = this._placements.attach(state, app);
+            if (existing || w.is_fullscreen())
                 return;
-            const rect = w.get_frame_rect();
-            if (!rect.width)
+            const id = app?.get_id();
+            const request = this._launches.get(id);
+            this._launches.delete(id);
+            const explicit = request && request.until >= GLib.get_monotonic_time();
+            if (!explicit && !saved)
                 return;
-            state.side = queue.shift().side;
-            if (!queue.length)
-                this._launches.delete(id);
-            if (w.is_maximized())
+            state.side = explicit ? request.side : saved.side;
+            const area = w.get_work_area_for_monitor(current.index);
+            if (saved?.maximized && w.can_maximize()) {
+                state.wide = saved.wide;
+                if (w.is_maximized())
+                    this._refit(w);
+                else
+                    w.maximize();
+            } else if (saved && !saved.maximized && w.allows_resize()) {
+                if (w.is_maximized())
+                    w.unmaximize();
+                const r = restoreFrame(saved, area, state.side);
+                w.move_resize_frame(false, r.x, r.y, r.width, r.height);
+            } else if (w.is_maximized()) {
                 this._refit(w);
-            else if (w.allows_move())
-                w.move_frame(false, centeredX(monitor, state.side, rect.width), rect.y);
+            } else if (w.allows_move()) {
+                const r = w.get_frame_rect();
+                w.move_frame(false, centeredX(area, state.side, r.width), r.y);
+            }
+        };
+        const remember = () => {
+            if (state.shown && w.get_monitor() === Main.layoutManager.primaryIndex)
+                this._placements.save(w, state);
         };
         const updateSide = () => {
             const current = Main.layoutManager.primaryMonitor;
@@ -153,8 +194,8 @@ export default class UltraSplit extends Extension {
             }
         };
         w.connectObject(
-            'position-changed', updateSide,
-            'size-changed', updateSide,
+            'position-changed', () => { updateSide(); remember(); },
+            'size-changed', () => { updateSide(); remember(); },
             'notify::maximized-horizontally', () => {
                 if (!w.is_maximized())
                     state.wide = undefined;
@@ -166,16 +207,22 @@ export default class UltraSplit extends Extension {
                 if (!state.shown) {
                     state.shown = true;
                     place();
+                    remember();
                     this._refresh();
                 }
             },
             'unmanaged', () => {
+                this._placements.release(state);
                 this._windows.delete(w);
                 w.disconnectObject(this._strip);
                 this._refresh();
             }, this._strip);
+        if (existing)
+            place();
         w.add_external_constraint(state);
         this._refit(w);
+        if (existing)
+            remember();
         this._refresh();
     }
 
@@ -210,6 +257,10 @@ export default class UltraSplit extends Extension {
             w.remove_external_constraint(state);
             this._refit(w);
         }
+        this._placements.destroy();
+        this._panel.destroy();
+        this._panel = null;
+        this._overviewSide = undefined;
         this._bars.forEach(bar => bar.destroy());
         this._strip.destroy();
         if (this._idle)

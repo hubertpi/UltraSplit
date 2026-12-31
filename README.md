@@ -21,7 +21,7 @@ To restore normal behavior, run `gnome-extensions disable ultrasplit@hubertpi` a
 
 ## Try it
 
-1. Click the grid on each bottom bar. Search for an app and press Enter or click a result. New windows should open on the selected side.
+1. Click the grid button on either taskbar for the GNOME Activities Overview, just like pressing Super. Type to search or select an open window.
 2. Click maximize or double-click the title bar. The window fills its half above the taskbar. Restore it with the same control.
 3. Drag a restored window across the center. Its task button follows the window center. Click the button to focus, minimize or restore it.
 4. Hold Shift while maximizing a restored window to fill the entire work area. Release Shift after the window maximizes.
@@ -29,14 +29,26 @@ To restore normal behavior, run `gnome-extensions disable ultrasplit@hubertpi` a
 6. Click the status icons on either bar to open GNOME Quick Settings for network, audio, Bluetooth and other available devices. Click the clock for the calendar and notifications. The power button provides Settings, Log Out and available session actions.
 7. When the window list fills up, use the arrows to reach more windows. They disappear when all the buttons fit.
 
+## Favorites and indicators
+
+Both taskbars follow the GNOME Dash favorites list. Right-click a pin or a task button to open the GNOME app menu and pin or unpin it. Reorder favorites in the overview. Click a pin to focus a local window or launch the app on that side. Middle-click to request a new window. Pinned launchers and running window buttons are separate.
+
+UltraSplit moves the three GNOME panel groups to the bottom and mirrors them on the other half. The actual controls follow the mouse into either copy. This lets newly installed app indicators and extensions use their own menus without a list of supported apps. The same panel state is shared across both halves. Apps must publish a GNOME panel indicator or use a compatible tray extension to appear in the status area. Disabling UltraSplit returns the groups to the top.
+
+## Window memory
+
+UltraSplit remembers the side, size, position and maximize state of normal primary-display windows with a desktop app ID. Reopening a matching window restores the saved layout. Choosing a specific side via a pin takes priority. Windows from one app are matched by available slot in opening order, so documents may trade places if opened in another order.
+
+The local GNOME Shell state file `ultrasplit-placements-v1` contains desktop IDs, slot numbers and geometry. UltraSplit does not save titles, documents or app contents. It leaves reopening apps to you, GNOME or the apps themselves. To clear the history, disable UltraSplit and remove that file from `$XDG_DATA_HOME/gnome-shell` (normally `~/.local/share/gnome-shell`).
+
 ## Scope
 
 - Uses Mutter's external window constraints so maximized windows retain native restore behavior. Applications still see one physical monitor.
 - Shows normal windows from the current workspace on the primary monitor. Dialogs stay with their parent. Secondary displays keep their usual maximize behavior.
 - Launch placement relies on GNOME matching a new window to its desktop app within ten seconds. Single-instance apps may focus an existing window. Apps with unusual window management or large minimum sizes may behave differently.
 - Shift detection depends on the app forwarding the maximize request while the modifier is held. Browser video fullscreen uses the entire display.
-- GNOME's top panel stays available. Third-party tray icons and other extensions stay in their original locations.
+- The native panel is shared. Mouse interaction is supported. Touch input and extensions that replace the entire panel may behave differently.
 
 ## Development
 
-Run `make test` for geometry checks and `make pack` for a GNOME extension ZIP. The steps above double as a manual smoke test. Check both bars with two simultaneous maximized windows, switch workspaces, then disable the extension with a window maximized and verify the entire work area is restored.
+Run `make test` for geometry and placement checks and `make pack` for a GNOME extension ZIP. The steps above double as a manual smoke test. Check both bars with two simultaneous maximized windows, switch workspaces, then disable the extension with a window maximized and verify the entire work area is restored.

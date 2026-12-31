@@ -1,10 +1,7 @@
 import Clutter from 'gi://Clutter';
 import Gio from 'gi://Gio';
-import GLib from 'gi://GLib';
 import GObject from 'gi://GObject';
-import GnomeDesktop from 'gi://GnomeDesktop';
 import St from 'gi://St';
-import {formatTime} from 'resource:///org/gnome/shell/misc/dateUtils.js';
 import * as GnomeSession from 'resource:///org/gnome/shell/misc/gnomeSession.js';
 import * as SystemActions from 'resource:///org/gnome/shell/misc/systemActions.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
@@ -16,57 +13,66 @@ function control(name, child) {
     });
 }
 
-// Mirror the Shell's indicators without moving its actors or creating additional
-// network, audio or power services. GNOME adds some indicators asynchronously.
-function mirror(source) {
-    const copy = source instanceof St.Icon
-        ? new St.Icon({icon_size: 17})
-        : new St.BoxLayout({style_class: 'us-indicators'});
-    source.bind_property('visible', copy, 'visible', GObject.BindingFlags.SYNC_CREATE);
-    if (source instanceof St.Icon) {
-        source.bind_property('gicon', copy, 'gicon', GObject.BindingFlags.SYNC_CREATE);
-    } else {
-        const rebuild = () => {
-            copy.destroy_all_children();
-            for (const child of source.get_children()) {
-                if (child instanceof St.Icon || child instanceof St.BoxLayout)
-                    copy.add_child(mirror(child));
-            }
-        };
-        source.connectObject('child-added', rebuild, 'child-removed', rebuild, copy);
-        rebuild();
+// Keep GNOME's three live containers intact. Extensions can continue adding,
+// removing and changing their own buttons using the normal panel API.
+// A Clutter clone displays the same contents in the other slot. On pointer
+// entry the real controls move there, retaining their native event handlers.
+export class SharedPanel {
+    constructor(slots) {
+        this._slots = slots;
+        this._panel = Main.panel;
+        this._wasVisible = this._panel.visible;
+        this._groups = [this._panel._leftBox, this._panel._centerBox, this._panel._rightBox];
+        this._host = new St.BoxLayout({
+            name: 'panel', style: 'background-color: transparent; padding: 0;',
+        });
+        this._panel.hide();
+        for (const group of this._groups) {
+            this._panel.remove_child(group);
+            this._host.add_child(group);
+        }
+
+        this._copy = new Clutter.Clone({source: this._host});
+        this._side = 1;
+        slots[1].set_child(this._host);
+        slots[0].set_child(this._copy);
+        this._host.connect('notify::allocation', () => {
+            this._copy.set_size(this._host.width, this._host.height);
+        });
+        slots.forEach((slot, side) => {
+            slot.connect('notify::hover', () => {
+                if (slot.hover && side !== this._side && !Main.panel.menuManager.activeMenu)
+                    this._move(side);
+            });
+        });
     }
-    return copy;
+
+    _move(side) {
+        const old = this._side;
+        this._side = side;
+        this._slots[side].set_child(null);
+        this._slots[old].set_child(null);
+        this._slots[side].set_child(this._host);
+        this._slots[old].set_child(this._copy);
+    }
+
+    destroy() {
+        this._copy.destroy();
+        for (const group of this._groups) {
+            this._host.remove_child(group);
+            this._panel.add_child(group);
+        }
+        this._host.destroy();
+        this._panel.visible = this._wasVisible;
+    }
 }
 
 export class SystemTray {
     constructor(bar) {
         const tray = new St.BoxLayout({style_class: 'us-tray'});
         bar.add_child(tray);
-        const quick = Main.panel.statusArea.quickSettings;
-        const icons = quick?._indicators ? mirror(quick._indicators)
-            : new St.Icon({icon_name: 'emblem-system-symbolic', icon_size: 18});
-        this.settings = control('Quick Settings', icons);
-        this.settings.connect('clicked', () => this._popup('quickSettings', this.settings));
-        tray.add_child(this.settings);
-
-        const stack = new St.BoxLayout({orientation: Clutter.Orientation.VERTICAL});
-        const time = new St.Label({style_class: 'us-clock', x_align: Clutter.ActorAlign.CENTER});
-        const date = new St.Label({style_class: 'us-date', x_align: Clutter.ActorAlign.CENTER});
-        stack.add_child(time);
-        stack.add_child(date);
-        this.clock = control('Calendar and notifications', stack);
-        this.clock.connect('clicked', () => this._popup('dateMenu', this.clock));
-        tray.add_child(this.clock);
-        this._wallClock = new GnomeDesktop.WallClock();
-        const update = () => {
-            time.text = formatTime(new Date(), {timeOnly: true});
-            date.text = GLib.DateTime.new_now_local().format('%a, %b %e');
-            this.clock.accessible_name = time.text + ', ' + date.text;
-        };
-        this._wallClock.connectObject('notify::clock', update, this.clock);
-        update();
-
+        this.slot = new St.Bin({reactive: true, track_hover: true});
+        tray.add_child(this.slot);
         this.power = control('Settings and power', new St.Icon({
             icon_name: 'system-shutdown-symbolic', icon_size: 17,
         }));
@@ -106,22 +112,7 @@ export class SystemTray {
             () => actions.activatePowerOff());
     }
 
-    _popup(role, button) {
-        const menu = Main.panel.statusArea[role]?.menu;
-        if (!menu)
-            return;
-        // Reuse GNOME's actual menu. Each subsequent open resets the anchor
-        // to the original panel button, including opens from the top panel.
-        if (menu.open()) {
-            menu._boxPointer.setPosition(button, 1);
-            this._active = menu;
-        }
-    }
-
     destroy() {
-        if (this._active?.isOpen)
-            this._active.close({animate: false});
         this.menu.destroy();
-        this._wallClock = null;
     }
 }
