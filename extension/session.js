@@ -3,17 +3,33 @@ import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import Shell from 'gi://Shell';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
-import {RestoreQueue} from './restoreQueue.js';
+import {RestoreQueue, matchWindows} from './restoreQueue.js';
 
 // Each row refers to a Placements slot. Only currently open windows belong
 // here, even though Placements retains geometry for closed applications too.
+const HASHES = 'ultrasplit-browser-v1';
+const HASH_TYPE = '(sa{ss})';
+const nativeSessions = new Set(['google-chrome.desktop', 'chromium.desktop',
+    'chromium-browser.desktop', 'org.chromium.Chromium.desktop', 'chromium_chromium.desktop']);
+
+function fingerprint(w, salt) {
+    const title = w.get_title();
+    return title ? GLib.compute_checksum_for_string(GLib.ChecksumType.SHA256, salt + title, -1) : '';
+}
+
+function relative(x, y, width, height, areaWidth, areaHeight) {
+    return [x / areaWidth, y / areaHeight, width / areaWidth, height / areaHeight];
+}
+
 const LIST = 'ultrasplit-session-v1';
 const ENABLED = 'ultrasplit-reopen';
 const TYPE = 'a(suib)';
 
 export class SessionRestore {
-    constructor(windows, owner) {
+    constructor(windows, owner, placements) {
         this._windows = windows;
+        this._placements = placements;
+        this._batches = new Map();
         this._subscriptions = [];
         this.enabled = global.get_persistent_state('b', ENABLED)?.deepUnpack() ?? true;
         this._queue = new RestoreQueue();
@@ -24,6 +40,8 @@ export class SessionRestore {
         // GNOME also enables extensions when the screen unlocks. Only the
         // initial Shell startup may consume a previous session.
         if (this.enabled && Main.layoutManager._startingUp) {
+            [this._salt, this._hashes] =
+                global.get_persistent_state(HASH_TYPE, HASHES)?.deepUnpack() ?? ['', {}];
             const rows = global.get_persistent_state(TYPE, LIST)?.deepUnpack() ?? [];
             this._queue = new RestoreQueue(rows);
             if (this._queue.size) {
@@ -76,8 +94,65 @@ export class SessionRestore {
         });
     }
 
-    claim(app) {
-        return this._queue.claim(app?.get_id(), GLib.get_monotonic_time());
+    claim(app, w, apply) {
+        const id = app.get_id();
+        if (nativeSessions.has(id)) {
+            let batch = this._batches.get(id);
+            const rows = this._queue.take(id);
+            if (rows) {
+                for (const row of rows) {
+                    const r = this._placements.lookup(id, row.slot);
+                    row.hash = this._hashes[id + ':' + row.slot];
+                    if (r)
+                        row.frame = relative(r.x, r.y, r.width, r.height, r.oldWidth, r.oldHeight);
+                }
+                batch = {rows, windows: [], start: GLib.get_monotonic_time()};
+                this._batches.set(id, batch);
+            }
+            if (batch) {
+                batch.windows.push({w, apply});
+                this._settle(id, batch);
+                return;
+            }
+        }
+        apply(this._queue.claim(id, GLib.get_monotonic_time()));
+    }
+
+    titleChanged(id) {
+        if (!nativeSessions.has(id))
+            return;
+        const batch = this._batches.get(id);
+        if (batch)
+            this._settle(id, batch);
+        else
+            this.changed();
+    }
+
+    _settle(id, batch) {
+        if (batch.timer)
+            GLib.Source.remove(batch.timer);
+        const elapsed = (GLib.get_monotonic_time() - batch.start) / 1000;
+        const delay = batch.windows.length >= batch.rows.length ? 1500 : 4500;
+        batch.timer = GLib.timeout_add(GLib.PRIORITY_DEFAULT,
+            Math.max(1, Math.round(Math.min(delay, 10000 - elapsed))), () => {
+                this._batches.delete(id);
+                const live = batch.windows.filter(({w}) => this._windows.has(w));
+                for (const win of live) {
+                    const r = win.w.get_frame_rect();
+                    const a = win.w.get_work_area_current_monitor();
+                    win.frame = relative(r.x - a.x, r.y - a.y, r.width, r.height, a.width, a.height);
+                    win.hash = fingerprint(win.w, this._salt);
+                }
+                const matches = matchWindows(live, batch.rows);
+                for (const [win, row] of matches)
+                    win.apply(row);
+                for (const win of live) {
+                    if (!matches.has(win))
+                        win.apply(null, true);
+                }
+                this.changed();
+                return GLib.SOURCE_REMOVE;
+            });
     }
 
     position(w, row) {
@@ -95,6 +170,8 @@ export class SessionRestore {
         }
         if (row.minimized && w.can_minimize())
             w.minimize();
+        else if (!row.minimized && w.minimized)
+            w.unminimize();
     }
 
     _scheduleRestore(delay) {
@@ -121,7 +198,14 @@ export class SessionRestore {
         if (request) {
             const {id, app, extra} = request;
             try {
-                if (extra)
+                // Respect custom launchers. Only the stock Chrome entry gets
+                // an explicit request to restore its own tabs and windows.
+                if (id === 'google-chrome.desktop' &&
+                    app.get_app_info().get_commandline() === '/usr/bin/google-chrome-stable %U') {
+                    Gio.AppInfo.create_from_commandline('/usr/bin/google-chrome-stable --restore-last-session',
+                        'Google Chrome', Gio.AppInfoCreateFlags.NONE)
+                        .launch([], global.create_app_launch_context(0, -1));
+                } else if (extra)
                     app.open_new_window(-1);
                 else
                     app.activate();
@@ -137,7 +221,7 @@ export class SessionRestore {
     }
 
     changed() {
-        if (!this.enabled || this.frozen || this._queue.size || this._saveId)
+        if (!this.enabled || this.frozen || this._queue.size || this._batches.size || this._saveId)
             return;
         // Coalesce window lifecycle events. During session teardown GNOME
         // can destroy several windows before shutting down Shell.
@@ -153,15 +237,20 @@ export class SessionRestore {
             GLib.Source.remove(this._saveId);
         this._saveId = 0;
         const rows = [];
+        const hashes = {};
+        const salt = GLib.uuid_string_random();
         if (this.enabled) {
             for (const [w, state] of this._windows) {
                 if (!state.key || w.skip_taskbar || !state.shown ||
                     w.get_monitor() !== Main.layoutManager.primaryIndex)
                     continue;
+                if (nativeSessions.has(state.desktopId))
+                    hashes[state.key] = fingerprint(w, salt);
                 rows.push([state.desktopId, state.slot, w.get_workspace()?.index() ?? -1,
                     w.minimized]);
             }
         }
+        global.set_persistent_state(HASHES, new GLib.Variant(HASH_TYPE, [salt, hashes]));
         global.set_persistent_state(LIST, new GLib.Variant(TYPE, rows));
     }
 
@@ -169,11 +258,21 @@ export class SessionRestore {
         if (this.frozen || !this.enabled)
             return;
         this.frozen = true;
+        const pending = this._batches.size;
         this._stopRestore();
-        this._save();
+        if (!pending)
+            this._save();
     }
 
     _stopRestore() {
+        for (const batch of this._batches.values()) {
+            GLib.Source.remove(batch.timer);
+            for (const {w, apply} of batch.windows) {
+                if (this._windows.has(w))
+                    apply(null, true);
+            }
+        }
+        this._batches.clear();
         if (this._restoreId)
             GLib.Source.remove(this._restoreId);
         this._restoreId = 0;

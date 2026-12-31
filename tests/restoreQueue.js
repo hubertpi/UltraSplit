@@ -1,4 +1,4 @@
-import {RestoreQueue} from '../extension/restoreQueue.js';
+import {RestoreQueue, matchWindows} from '../extension/restoreQueue.js';
 
 function check(ok, message) {
     if (!ok)
@@ -37,4 +37,22 @@ for (const entry of [multi(), {...available(), starting: true}]) {
     q.claim(a, 10_000);
     check(!q.size, 'Already opening app satisfies request');
 }
+
+const browser = new RestoreQueue(rows);
+check(browser.take(a).length === 2 && browser.next(0, available).id === b &&
+    !browser.next(4_000_000, multi), 'Browser claims all slots without blank launches');
+const saved = Array.from({length: 7}, (_, slot) => ({
+    hash: String(slot), slot, frame: [slot / 7, 0, .2, .5],
+}));
+const live = [4, 1, 6, 3, 0, 5, 2].map(i => ({hash: String(i), frame: [0, 0, .2, .5]}));
+live[0].hash = null;
+live[0].frame = saved[1].frame;
+const matches = matchWindows(live, saved);
+check(matches.size === 7 && matches.get(live[0]).slot === 4 &&
+    live.slice(1).every(w => matches.get(w).hash === w.hash), 'Reserve reordered exact matches');
+const duplicate = saved.map(row => ({...row, hash: 'same'}));
+const reversed = duplicate.slice().reverse();
+check([...matchWindows(reversed, duplicate).entries()].every(([w, r]) => w.slot === r.slot),
+    'Use geometry for duplicate titles');
+check(matchWindows(live, saved.slice(0, 3)).size === 3, 'Do not reuse a slot');
 print('Session restore checks passed');

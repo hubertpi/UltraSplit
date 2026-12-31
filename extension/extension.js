@@ -64,7 +64,7 @@ export default class UltraSplit extends Extension {
         this._launches = new Map();
         this._tracker = Shell.WindowTracker.get_default();
         this._strip = new St.Widget({layout_manager: new Clutter.FixedLayout()});
-        this._session = new SessionRestore(this._windows, this._strip);
+        this._session = new SessionRestore(this._windows, this._strip, this._placements);
         this._snap = new SnapPicker(this._windows);
         this._bars = [0, 1].map(side => {
             const bar = new Taskbar(() => {
@@ -101,6 +101,7 @@ export default class UltraSplit extends Extension {
             }
         }, this._strip);
         global.display.connectObject(
+            'grab-op-begin', (_, w) => this._windows.get(w)?.cancelRestore(),
             'window-created', (_, w) => this._watch(w),
             'notify::focus-window', () => this._refresh(),
             'window-entered-monitor', () => this._refresh(),
@@ -110,8 +111,11 @@ export default class UltraSplit extends Extension {
             'workareas-changed', () => this._refresh(), this._strip);
         global.workspace_manager.connectObject('active-workspace-changed',
             () => this._refresh(), this._strip);
-        this._tracker.connectObject('tracked-windows-changed',
-            () => this._refresh(), this._strip);
+        this._tracker.connectObject('tracked-windows-changed', () => {
+            for (const state of this._windows.values())
+                state.tryPlace();
+            this._refresh();
+        }, this._strip);
         for (const actor of global.get_window_actors())
             this._watch(actor.meta_window, true);
         this._session.changed();
@@ -170,23 +174,51 @@ export default class UltraSplit extends Extension {
             sideOf(monitor, pointer)) : 0;
         this._windows.set(w, state);
         state.shown = existing;
+        // Some Electron launchers have no StartupWMClass and Shell can
+        // associate them with a browser or a temporary window-backed app.
+        let chatGPT = false;
+        try {
+            chatGPT = GLib.file_read_link('/proc/' + w.get_pid() + '/exe') === '/usr/lib/chatgpt/ChatGPT';
+        } catch {
+            // Remote windows and restricted processes may have no readable link.
+        }
         const identify = () => {
-            const info = this._tracker.get_window_app(w)?.get_app_info();
-            state.browser = isBrowser(info?.get_categories(), w.get_wm_class());
+            const tracked = this._tracker.get_window_app(w);
+            const known = [w.get_wm_class(), w.get_wm_class_instance(), w.get_gtk_application_id()]
+                .some(name => ['chatgpt', 'com.openai.chat', 'com.openai.chatgpt'].includes(name?.toLowerCase()));
+            const app = (chatGPT || known)
+                ? Shell.AppSystem.get_default().lookup_app('chatgpt.desktop') ?? tracked
+                : tracked;
+            state.browser = isBrowser(app?.get_app_info()?.get_categories(), w.get_wm_class());
+            return app;
         };
         identify();
-        const place = () => {
-            const current = Main.layoutManager.primaryMonitor;
-            if (!current || w.get_monitor() !== current.index || w.skip_taskbar)
+        state.cancelRestore = () => {
+            state.manual = true;
+        };
+        state.tryPlace = () => {
+            if (state.claimed || !state.shown || w.skip_taskbar ||
+                w.get_monitor() !== Main.layoutManager.primaryIndex || w.get_monitor() < 0)
                 return;
-            state.monitor = current.index;
-            const app = this._tracker.get_window_app(w);
-            const restore = this._session.claim(app);
-            const saved = this._placements.attach(state, app, restore?.slot);
-            if (restore)
-                this._session.position(w, restore);
-            if ((existing && !restore) || w.is_fullscreen())
+            const app = identify();
+            if (!app?.get_id()?.endsWith('.desktop') || app.is_window_backed())
                 return;
+            state.claimed = true;
+            state.monitor = w.get_monitor();
+            state.appId = app.get_id();
+            this._session.claim(app, w, (restore, extra) => {
+                const saved = this._placements.attach(state, app, restore?.slot);
+                if (!extra && !state.manual && state.monitor === w.get_monitor()) {
+                    if (!(existing && !restore) && !w.is_fullscreen())
+                        place(app, saved);
+                    if (restore)
+                        this._session.position(w, restore);
+                }
+                remember();
+                sessionChanged();
+            });
+        };
+        const place = (app, saved) => {
             const id = app?.get_id();
             const request = this._launches.get(id);
             this._launches.delete(id);
@@ -194,7 +226,7 @@ export default class UltraSplit extends Extension {
             if (!explicit && !saved)
                 return;
             state.side = explicit ? request.side : saved.side;
-            const area = w.get_work_area_for_monitor(current.index);
+            const area = w.get_work_area_for_monitor(state.monitor);
             if (saved?.maximized && w.can_maximize()) {
                 state.wide = saved.wide;
                 if (w.is_maximized())
@@ -205,7 +237,7 @@ export default class UltraSplit extends Extension {
                 if (w.is_maximized())
                     w.unmaximize();
                 const r = restoreFrame(saved, area, state.side);
-                w.move_resize_frame(false, r.x, r.y, r.width, r.height);
+                w.move_resize_frame(true, r.x, r.y, r.width, r.height);
             } else if (w.is_maximized()) {
                 this._refit(w);
             } else if (w.allows_move()) {
@@ -239,8 +271,9 @@ export default class UltraSplit extends Extension {
                 if (!w.is_maximized())
                     state.wide = undefined;
             },
-            'notify::wm-class', identify,
-            'notify::gtk-application-id', identify,
+            'notify::wm-class', () => { identify(); state.tryPlace(); },
+            'notify::gtk-application-id', () => { identify(); state.tryPlace(); },
+            'notify::title', () => this._session.titleChanged(state.appId),
             'notify::fullscreen', () => {
                 if (w.is_fullscreen()) {
                     identify();
@@ -252,13 +285,13 @@ export default class UltraSplit extends Extension {
                 this._refresh();
             },
             'notify::minimized', sessionChanged,
-            'notify::skip-taskbar', sessionChanged,
+            'notify::skip-taskbar', () => { state.tryPlace(); sessionChanged(); },
             'workspace-changed', sessionChanged,
             'shown', () => {
                 if (!state.shown) {
                     state.shown = true;
                     identify();
-                    place();
+                    state.tryPlace();
                     remember();
                     sessionChanged();
                 }
@@ -269,9 +302,9 @@ export default class UltraSplit extends Extension {
                 w.disconnectObject(this._strip);
                 sessionChanged();
             }, this._strip);
-        if (existing)
-            place();
         w.add_external_constraint(state);
+        if (existing)
+            state.tryPlace();
         this._refit(w);
         if (existing)
             remember();

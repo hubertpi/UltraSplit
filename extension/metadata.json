@@ -4,5 +4,5 @@
   "description": "Two independent maximize areas, taskbars and Activities buttons with automatic window restoration at login.",
   "shell-version": ["51"],
   "url": "https://github.com/hubertpi/UltraSplit",
-  "version": 6
+  "version": 7
 }

@@ -23,6 +23,12 @@ export class RestoreQueue {
         this._groups.delete(id);
     }
 
+    take(id) {
+        const rows = this._groups.get(id)?.rows;
+        this.drop(id);
+        return rows;
+    }
+
     claim(id, now) {
         const group = this._groups.get(id);
         if (!group)
@@ -58,4 +64,29 @@ export class RestoreQueue {
         }
         return null;
     }
+}
+
+// Match the whole batch before assigning any slots. An early, untitled
+// window must not take a later window's exact match.
+export function matchWindows(windows, rows) {
+    const pairs = [];
+    for (const win of windows) {
+        for (const row of rows) {
+            const exact = Boolean(win.hash && win.hash === row.hash);
+            const distance = row.frame
+                ? win.frame.reduce((sum, n, i) => sum + Math.abs(n - row.frame[i]), 0)
+                : Infinity;
+            pairs.push({win, row, exact, distance});
+        }
+    }
+    pairs.sort((a, b) => b.exact - a.exact || a.distance - b.distance);
+    const matches = new Map();
+    const used = new Set();
+    for (const {win, row} of pairs) {
+        if (!matches.has(win) && !used.has(row)) {
+            matches.set(win, row);
+            used.add(row);
+        }
+    }
+    return matches;
 }

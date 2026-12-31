@@ -232,6 +232,7 @@ export class SnapPicker {
         if (!cell?.enabled || !this._eligible(w))
             return;
         const r = cell.target;
+        this._windows.get(w).cancelRestore();
         this.close();
         Main.activateWindow(w);
         if (w.maximized_horizontally || w.maximized_vertically)

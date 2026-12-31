@@ -24,7 +24,11 @@ export class Placements {
         state.slot = slot;
         state.key = id + ':' + slot;
         this._used.add(state.key);
-        const entry = this._records[state.key];
+        return this.lookup(id, slot);
+    }
+
+    lookup(id, slot) {
+        const entry = this._records[id + ':' + slot];
         if (!entry)
             return null;
         const [side, maximized, wide, x, y, width, height, oldWidth, oldHeight] = entry;

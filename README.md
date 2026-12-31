@@ -68,13 +68,17 @@ After installing the update, sign out and back in once to load it. From that ses
 
 At the next GNOME login, UltraSplit waits briefly for startup apps and requests the remaining windows from GNOME. It uses installed desktop app IDs, never saved shell commands. It restores the workspace when available, minimized state, side, position, size and maximization. Apps that support multiple windows may receive additional new-window requests. A single-instance app or an app with its own slow session restore may reopen a different number of windows.
 
+For Google Chrome and Chromium, UltraSplit waits for browser-managed windows together and avoids creating extra blank windows. With the standard Google Chrome launcher it requests the previous session once at login. Custom launchers keep their normal startup settings. If Chrome offers to recover after a crash, accept its restore prompt. Closed tabs, private windows and sessions the browser cannot recover may be missing.
+
+UltraSplit recognizes the ChatGPT desktop app by its executable or app identifier when GNOME has trouble identifying it. It starts the installed ChatGPT desktop launcher at login.
+
 The desktop application controls which documents, browser tabs, terminal sessions and unsaved changes return. Save your work before logging out. Apps without a matching visible desktop launcher cannot be relaunched automatically.
 
 ## Window memory
 
-UltraSplit remembers the side, size, position and maximize state of normal primary-display windows with a desktop app ID. Reopening a matching window restores the saved layout. Choosing a specific side via a pin takes priority. Windows from one app are matched by available slot in opening order, so documents may trade places if opened in another order.
+UltraSplit remembers the side, size, position and maximize state of normal primary-display windows with a desktop app ID. Reopening a matching window restores the saved layout. Choosing a specific side via a pin takes priority. At login, Chrome and Chromium windows are matched by a fingerprint of the active tab title, then by relative position and size. Allow a few seconds for the windows to settle. Identical or changed titles can still trade places. Other apps use available slots in opening order.
 
-The local GNOME Shell state file `ultrasplit-placements-v1` contains desktop IDs, slot numbers and geometry. UltraSplit does not save titles, documents or app contents. The separate file `ultrasplit-session-v1` lists open app IDs, window slots, workspace indexes and minimized flags. The switch is stored in `ultrasplit-reopen`. To clear the history, disable UltraSplit and remove the three files from `$XDG_DATA_HOME/gnome-shell` (normally `~/.local/share/gnome-shell`).
+The local GNOME Shell state file `ultrasplit-placements-v1` contains desktop IDs, slot numbers and geometry. While reopening is enabled, `ultrasplit-browser-v1` stores a random salt and SHA-256 fingerprints of Chrome and Chromium window titles. These stay local. Anyone with the file could check a guessed title. UltraSplit stores no readable titles, URLs or documents. The separate file `ultrasplit-session-v1` lists open app IDs, window slots, workspace indexes and minimized flags. The switch is stored in `ultrasplit-reopen`. To clear the history, disable UltraSplit and remove the four files from `$XDG_DATA_HOME/gnome-shell` (normally `~/.local/share/gnome-shell`).
 
 ## Scope
 
