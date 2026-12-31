@@ -1,5 +1,6 @@
 import Clutter from 'gi://Clutter';
 import Gio from 'gi://Gio';
+import GLib from 'gi://GLib';
 import GObject from 'gi://GObject';
 import St from 'gi://St';
 import * as GnomeSession from 'resource:///org/gnome/shell/misc/gnomeSession.js';
@@ -37,7 +38,14 @@ export class SharedPanel {
         slots[1].set_child(this._host);
         slots[0].set_child(this._copy);
         this._host.connect('notify::allocation', () => {
-            this._copy.set_size(this._host.width, this._host.height);
+            // Resizing the other bar during allocation invalidates the layout.
+            if (!this._resize) {
+                this._resize = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
+                    this._resize = 0;
+                    this._copy.set_size(this._host.width, this._host.height);
+                    return GLib.SOURCE_REMOVE;
+                });
+            }
         });
         slots.forEach((slot, side) => {
             slot.connect('notify::hover', () => {
@@ -45,6 +53,12 @@ export class SharedPanel {
                     this._move(side);
             });
         });
+    }
+
+    keepVisible(covered) {
+        // Keep the actual GNOME controls mapped when one taskbar disappears.
+        if (covered[this._side] && !covered[1 - this._side])
+            this._move(1 - this._side);
     }
 
     _move(side) {
@@ -57,6 +71,8 @@ export class SharedPanel {
     }
 
     destroy() {
+        if (this._resize)
+            GLib.Source.remove(this._resize);
         this._copy.destroy();
         for (const group of this._groups) {
             this._host.remove_child(group);

@@ -25,9 +25,15 @@ To restore normal behavior, run `gnome-extensions disable ultrasplit@hubertpi` a
 2. Click maximize or double-click the title bar. The window fills its half above the taskbar. Restore it with the same control.
 3. Drag a restored window across the center. Its task button follows the window center. Click the button to focus, minimize or restore it.
 4. Hold Shift while maximizing a restored window to fill the entire work area. Release Shift after the window maximizes.
-5. Enter true fullscreen in a video player or game to cover the entire monitor, including both taskbars.
+5. Click a browser video's fullscreen button to fill its half and hide that taskbar. Hold Shift as you click to cover the whole display. Release Shift once fullscreen starts. Press Escape to leave video fullscreen.
 6. Click the status icons on either bar to open GNOME Quick Settings for network, audio, Bluetooth and other available devices. Click the clock for the calendar and notifications. The power button provides Settings, Log Out and available session actions.
 7. When the window list fills up, use the arrows to reach more windows. They disappear when all the buttons fit.
+
+## Browser fullscreen
+
+On the primary display, UltraSplit uses GNOME's browser classification and known browser window classes. It handles a browser's native fullscreen request regardless of the video site. The opposite taskbar remains available. A player that only enlarges an element within the page (such as theater mode) stays under the site's control.
+
+GNOME does not identify the content of a fullscreen tab. The same rule applies to F11, presentations and browser games. To switch widths, exit fullscreen and enter again with or without Shift. Some sites or browsers may assign their own Shift shortcuts. Native games, standalone media players and other non-browser apps keep their normal fullscreen behavior.
 
 ## Favorites and indicators
 
@@ -46,9 +52,9 @@ The local GNOME Shell state file `ultrasplit-placements-v1` contains desktop IDs
 - Uses Mutter's external window constraints so maximized windows retain native restore behavior. Applications still see one physical monitor.
 - Shows normal windows from the current workspace on the primary monitor. Dialogs stay with their parent. Secondary displays keep their usual maximize behavior.
 - Launch placement relies on GNOME matching a new window to its desktop app within ten seconds. Single-instance apps may focus an existing window. Apps with unusual window management or large minimum sizes may behave differently.
-- Shift detection depends on the app forwarding the maximize request while the modifier is held. Browser video fullscreen uses the entire display.
+- Shift detection depends on the app forwarding the maximize request while the modifier is held.
 - The native panel is shared. Mouse interaction is supported. Touch input and extensions that replace the entire panel may behave differently.
 
 ## Development
 
-Run `make test` for geometry and placement checks and `make pack` for a GNOME extension ZIP. The steps above double as a manual smoke test. Check both bars with two simultaneous maximized windows, switch workspaces, then disable the extension with a window maximized and verify the entire work area is restored.
+Run `make test` for geometry, placement and fullscreen checks and `make pack` for a GNOME extension ZIP. The steps above double as a manual smoke test. Check both bars with two simultaneous maximized windows, switch workspaces, then disable the extension with a window maximized and verify the entire work area is restored.

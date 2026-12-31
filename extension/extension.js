@@ -7,9 +7,14 @@ import St from 'gi://St';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import {centeredX, half, sideOf} from './geometry.js';
+import {coveredSides, isBrowser} from './fullscreen.js';
 import {Placements, restoreFrame} from './placements.js';
 import {SharedPanel} from './systemTray.js';
 import {Taskbar} from './taskbar.js';
+
+function shiftDown() {
+    return Boolean(global.get_pointer()[2] & Clutter.ModifierType.SHIFT_MASK);
+}
 
 // Keep Mutter's maximized state and saved restore rectangle. Only change
 // the proposed frame, never call move_resize_frame inside the constraint.
@@ -17,20 +22,34 @@ const SplitConstraint = GObject.registerClass({Implements: [Meta.ExternalConstra
 class UltraSplitConstraint extends GObject.Object {
     vfunc_constrain(window, info) {
         const monitor = Main.layoutManager.primaryMonitor;
-        if (!monitor || window.get_monitor() !== monitor.index ||
-            window.is_fullscreen() || !window.is_maximized())
+        if (!monitor || window.get_monitor() !== monitor.index)
             return true;
 
-        if (this.wide === undefined)
-            this.wide = !!(global.get_pointer()[2] & Clutter.ModifierType.SHIFT_MASK);
-        if (this.wide)
-            return true;
-
-        const area = window.get_work_area_for_monitor(monitor.index);
+        let area;
+        if (window.is_fullscreen()) {
+            if (!this.browser)
+                return true;
+            this.fullWidth ??= shiftDown();
+            if (this.fullWidth)
+                return true;
+            // Unlike maximize, true fullscreen covers the taskbar too.
+            area = monitor;
+        } else {
+            if (!window.is_maximized())
+                return true;
+            this.wide ??= shiftDown();
+            if (this.wide)
+                return true;
+            area = window.get_work_area_for_monitor(monitor.index);
+        }
         const zone = half(area, this.side);
         const frame = info.new_rect;
         frame.x = zone.x;
         frame.width = zone.width;
+        if (window.is_fullscreen()) {
+            frame.y = zone.y;
+            frame.height = zone.height;
+        }
         info.set_rect(frame);
         return true;
     }
@@ -53,7 +72,7 @@ export default class UltraSplit extends Extension {
         });
         this._panel = new SharedPanel(this._bars.map(bar => bar.tray.slot));
         Main.layoutManager.addChrome(this._strip, {
-            affectsStruts: true, trackFullscreen: true,
+            affectsStruts: true, trackFullscreen: false,
         });
         this._layout();
         Main.layoutManager.connectObject('monitors-changed', () => this._layout(), this._strip);
@@ -81,6 +100,8 @@ export default class UltraSplit extends Extension {
             'notify::focus-window', () => this._refresh(),
             'window-entered-monitor', () => this._refresh(),
             'window-left-monitor', () => this._refresh(),
+            'in-fullscreen-changed', () => this._refresh(),
+            'restacked', () => this._refresh(),
             'workareas-changed', () => this._refresh(), this._strip);
         global.workspace_manager.connectObject('active-workspace-changed',
             () => this._refresh(), this._strip);
@@ -143,6 +164,11 @@ export default class UltraSplit extends Extension {
             sideOf(monitor, pointer)) : 0;
         this._windows.set(w, state);
         state.shown = existing;
+        const identify = () => {
+            const info = this._tracker.get_window_app(w)?.get_app_info();
+            state.browser = isBrowser(info?.get_categories(), w.get_wm_class());
+        };
+        identify();
         const place = () => {
             const current = Main.layoutManager.primaryMonitor;
             if (!current || w.get_monitor() !== current.index || w.skip_taskbar)
@@ -200,12 +226,25 @@ export default class UltraSplit extends Extension {
                 if (!w.is_maximized())
                     state.wide = undefined;
             },
+            'notify::wm-class', identify,
+            'notify::gtk-application-id', identify,
+            'notify::fullscreen', () => {
+                if (w.is_fullscreen()) {
+                    identify();
+                    if (state.browser)
+                        state.fullWidth ??= shiftDown();
+                } else {
+                    state.fullWidth = undefined;
+                }
+                this._refresh();
+            },
             'notify::minimized', () => this._refresh(),
             'notify::skip-taskbar', () => this._refresh(),
             'workspace-changed', () => this._refresh(),
             'shown', () => {
                 if (!state.shown) {
                     state.shown = true;
+                    identify();
                     place();
                     remember();
                     this._refresh();
@@ -246,7 +285,20 @@ export default class UltraSplit extends Extension {
                     w.get_monitor() === Main.layoutManager.primaryIndex)
                     lists[state.side].push(w);
             }
-            this._bars.forEach((bar, side) => bar.sync(lists[side], this._tracker));
+            const monitor = Main.layoutManager.primaryMonitor;
+            const fullscreen = [...this._windows.keys()].filter(w =>
+                w.is_fullscreen() && w.get_monitor() === monitor?.index &&
+                w.located_on_workspace(workspace) && w.showing_on_its_workspace());
+            const topFirst = fullscreen.length > 1
+                ? global.display.sort_windows_by_stacking(fullscreen).reverse()
+                : fullscreen;
+            const covered = coveredSides(topFirst.map(w => this._windows.get(w)),
+                Boolean(monitor?.inFullscreen));
+            this._panel.keepVisible(covered);
+            this._bars.forEach((bar, side) => {
+                bar.actor.visible = !covered[side];
+                bar.sync(lists[side], this._tracker);
+            });
             return GLib.SOURCE_REMOVE;
         });
     }
