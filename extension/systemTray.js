@@ -101,6 +101,8 @@ export class SystemTray {
         this.power.connect('clicked', () => this.menu.toggle());
 
         this.menu.addSettingsAction('Settings', 'org.gnome.Settings.desktop');
+        this.reopen = new PopupMenu.PopupSwitchMenuItem('Reopen apps at login', true);
+        this.menu.addMenuItem(this.reopen);
         this.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
         const actions = SystemActions.getDefault();
         const action = (name, icon, property, callback) => {

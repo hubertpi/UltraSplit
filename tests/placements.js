@@ -46,4 +46,10 @@ check(other.side === 1 && other.maximized, 'Keep maximized side across fullscree
 next.release(state);
 check(next.attach({}, app).side === 0, 'Reuse a vacated slot');
 next.destroy();
+const sparse = new Placements();
+const surviving = {};
+const survivor = sparse.attach(surviving, app, 1);
+check(surviving.slot === 1 && survivor.maximized && survivor.side === 1,
+    'Keep the second window layout after the first window closes');
+sparse.destroy();
 print('Placement checks passed');

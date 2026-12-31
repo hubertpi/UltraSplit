@@ -41,11 +41,21 @@ Both taskbars follow the GNOME Dash favorites list. Right-click a pin or a task 
 
 UltraSplit moves the three GNOME panel groups to the bottom and mirrors them on the other half. The actual controls follow the mouse into either copy. This lets newly installed app indicators and extensions use their own menus without a list of supported apps. The same panel state is shared across both halves. Apps must publish a GNOME panel indicator or use a compatible tray extension to appear in the status area. Disabling UltraSplit returns the groups to the top.
 
+## Reopen apps at login
+
+**Reopen apps at login** is on by default. Use the power menu on either taskbar to switch it off. Turning it off clears the list of apps to reopen and leaves individual window placement memory enabled.
+
+After installing the update, sign out and back in once to load it. From that session onward, UltraSplit tracks the normal app windows on the primary display, including minimized windows and windows on other workspaces. Close an app before logout to leave it out of the next session. Background services and tray-only processes are outside this list.
+
+At the next GNOME login, UltraSplit waits briefly for startup apps and requests the remaining windows from GNOME. It uses installed desktop app IDs, never saved shell commands. It restores the workspace when available, minimized state, side, position, size and maximization. Apps that support multiple windows may receive additional new-window requests. A single-instance app or an app with its own slow session restore may reopen a different number of windows.
+
+The desktop application controls which documents, browser tabs, terminal sessions and unsaved changes return. Save your work before logging out. Apps without a matching visible desktop launcher cannot be relaunched automatically.
+
 ## Window memory
 
 UltraSplit remembers the side, size, position and maximize state of normal primary-display windows with a desktop app ID. Reopening a matching window restores the saved layout. Choosing a specific side via a pin takes priority. Windows from one app are matched by available slot in opening order, so documents may trade places if opened in another order.
 
-The local GNOME Shell state file `ultrasplit-placements-v1` contains desktop IDs, slot numbers and geometry. UltraSplit does not save titles, documents or app contents. It leaves reopening apps to you, GNOME or the apps themselves. To clear the history, disable UltraSplit and remove that file from `$XDG_DATA_HOME/gnome-shell` (normally `~/.local/share/gnome-shell`).
+The local GNOME Shell state file `ultrasplit-placements-v1` contains desktop IDs, slot numbers and geometry. UltraSplit does not save titles, documents or app contents. The separate file `ultrasplit-session-v1` lists open app IDs, window slots, workspace indexes and minimized flags. The switch is stored in `ultrasplit-reopen`. To clear the history, disable UltraSplit and remove the three files from `$XDG_DATA_HOME/gnome-shell` (normally `~/.local/share/gnome-shell`).
 
 ## Scope
 
@@ -57,4 +67,4 @@ The local GNOME Shell state file `ultrasplit-placements-v1` contains desktop IDs
 
 ## Development
 
-Run `make test` for geometry, placement and fullscreen checks and `make pack` for a GNOME extension ZIP. The steps above double as a manual smoke test. Check both bars with two simultaneous maximized windows, switch workspaces, then disable the extension with a window maximized and verify the entire work area is restored.
+Run `make test` for geometry, placement, fullscreen and login restore checks and `make pack` for a GNOME extension ZIP. The steps above double as a manual smoke test. Check both bars with two simultaneous maximized windows, switch workspaces, then disable the extension with a window maximized and verify the entire work area is restored.

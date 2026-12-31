@@ -13,13 +13,15 @@ export class Placements {
         this._pending = 0;
     }
 
-    attach(state, app) {
+    attach(state, app, preferred = 0) {
         const id = app?.get_id();
         if (!id?.endsWith('.desktop') || app.is_window_backed())
             return null;
-        let slot = 0;
+        let slot = preferred;
         while (this._used.has(id + ':' + slot))
             slot++;
+        state.desktopId = id;
+        state.slot = slot;
         state.key = id + ':' + slot;
         this._used.add(state.key);
         const entry = this._records[state.key];

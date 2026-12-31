@@ -9,6 +9,7 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import {centeredX, half, sideOf} from './geometry.js';
 import {coveredSides, isBrowser} from './fullscreen.js';
 import {Placements, restoreFrame} from './placements.js';
+import {SessionRestore} from './session.js';
 import {SharedPanel} from './systemTray.js';
 import {Taskbar} from './taskbar.js';
 
@@ -62,11 +63,13 @@ export default class UltraSplit extends Extension {
         this._launches = new Map();
         this._tracker = Shell.WindowTracker.get_default();
         this._strip = new St.Widget({layout_manager: new Clutter.FixedLayout()});
+        this._session = new SessionRestore(this._windows, this._strip);
         this._bars = [0, 1].map(side => {
             const bar = new Taskbar(() => {
                 this._overviewSide = side;
                 Main.overview.toggle();
             }, (app, fresh) => this._launch(app, side, fresh));
+            this._session.bindSwitch(bar.tray.reopen);
             this._strip.add_child(bar.actor);
             return bar;
         });
@@ -79,11 +82,11 @@ export default class UltraSplit extends Extension {
         Main.overview.connectObject(
             'showing', () => {
                 this._bars.forEach(bar => bar.tray.menu.close());
-                this._strip.hide();
+                this._bars.forEach(bar => bar.actor.hide());
             },
             'hidden', () => {
                 this._overviewSide = undefined;
-                this._strip.show();
+                this._refresh();
             }, this._strip);
         // Observe actual GNOME launches, without replacing the overview's
         // activation logic or moving windows selected in the overview.
@@ -109,6 +112,7 @@ export default class UltraSplit extends Extension {
             () => this._refresh(), this._strip);
         for (const actor of global.get_window_actors())
             this._watch(actor.meta_window, true);
+        this._session.changed();
     }
 
     _layout() {
@@ -123,7 +127,7 @@ export default class UltraSplit extends Extension {
             bar.actor.set_position(zone.x - monitor.x, 0);
             bar.actor.set_size(zone.width, height);
         });
-        this._strip.visible = !Main.overview.visible;
+        // Keep the strip allocated during the startup overview for accurate restore geometry.
         this._refresh();
     }
 
@@ -175,8 +179,11 @@ export default class UltraSplit extends Extension {
                 return;
             state.monitor = current.index;
             const app = this._tracker.get_window_app(w);
-            const saved = this._placements.attach(state, app);
-            if (existing || w.is_fullscreen())
+            const restore = this._session.claim(app);
+            const saved = this._placements.attach(state, app, restore?.slot);
+            if (restore)
+                this._session.position(w, restore);
+            if ((existing && !restore) || w.is_fullscreen())
                 return;
             const id = app?.get_id();
             const request = this._launches.get(id);
@@ -205,7 +212,7 @@ export default class UltraSplit extends Extension {
             }
         };
         const remember = () => {
-            if (state.shown && w.get_monitor() === Main.layoutManager.primaryIndex)
+            if (!this._session.frozen && state.shown && w.get_monitor() === Main.layoutManager.primaryIndex)
                 this._placements.save(w, state);
         };
         const updateSide = () => {
@@ -218,6 +225,10 @@ export default class UltraSplit extends Extension {
                 state.side = side;
                 this._refresh();
             }
+        };
+        const sessionChanged = () => {
+            this._session.changed();
+            this._refresh();
         };
         w.connectObject(
             'position-changed', () => { updateSide(); remember(); },
@@ -238,23 +249,23 @@ export default class UltraSplit extends Extension {
                 }
                 this._refresh();
             },
-            'notify::minimized', () => this._refresh(),
-            'notify::skip-taskbar', () => this._refresh(),
-            'workspace-changed', () => this._refresh(),
+            'notify::minimized', sessionChanged,
+            'notify::skip-taskbar', sessionChanged,
+            'workspace-changed', sessionChanged,
             'shown', () => {
                 if (!state.shown) {
                     state.shown = true;
                     identify();
                     place();
                     remember();
-                    this._refresh();
+                    sessionChanged();
                 }
             },
             'unmanaged', () => {
                 this._placements.release(state);
                 this._windows.delete(w);
                 w.disconnectObject(this._strip);
-                this._refresh();
+                sessionChanged();
             }, this._strip);
         if (existing)
             place();
@@ -296,7 +307,7 @@ export default class UltraSplit extends Extension {
                 Boolean(monitor?.inFullscreen));
             this._panel.keepVisible(covered);
             this._bars.forEach((bar, side) => {
-                bar.actor.visible = !covered[side];
+                bar.actor.visible = !Main.overview.visible && !covered[side];
                 bar.sync(lists[side], this._tracker);
             });
             return GLib.SOURCE_REMOVE;
@@ -304,12 +315,14 @@ export default class UltraSplit extends Extension {
     }
 
     disable() {
+        this._session.destroy();
         for (const [w, state] of this._windows) {
             w.disconnectObject(this._strip);
             w.remove_external_constraint(state);
             this._refit(w);
         }
         this._placements.destroy();
+        this._session = null;
         this._panel.destroy();
         this._panel = null;
         this._overviewSide = undefined;
