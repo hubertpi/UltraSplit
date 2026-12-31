@@ -1,0 +1,222 @@
+import Clutter from 'gi://Clutter';
+import GLib from 'gi://GLib';
+import GObject from 'gi://GObject';
+import Meta from 'gi://Meta';
+import Shell from 'gi://Shell';
+import St from 'gi://St';
+import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
+import * as Main from 'resource:///org/gnome/shell/ui/main.js';
+import {centeredX, half, sideOf} from './geometry.js';
+import {Taskbar} from './taskbar.js';
+
+// Keep Mutter's maximized state and saved restore rectangle. Only change
+// the proposed frame, never call move_resize_frame inside the constraint.
+const SplitConstraint = GObject.registerClass({Implements: [Meta.ExternalConstraint]},
+class UltraSplitConstraint extends GObject.Object {
+    vfunc_constrain(window, info) {
+        const monitor = Main.layoutManager.primaryMonitor;
+        if (!monitor || window.get_monitor() !== monitor.index ||
+            window.is_fullscreen() || !window.is_maximized())
+            return true;
+
+        if (this.wide === undefined)
+            this.wide = !!(global.get_pointer()[2] & Clutter.ModifierType.SHIFT_MASK);
+        if (this.wide)
+            return true;
+
+        const area = window.get_work_area_for_monitor(monitor.index);
+        const zone = half(area, this.side);
+        const frame = info.new_rect;
+        frame.x = zone.x;
+        frame.width = zone.width;
+        info.set_rect(frame);
+        return true;
+    }
+});
+
+export default class UltraSplit extends Extension {
+    enable() {
+        this._windows = new Map();
+        this._launches = new Map();
+        this._tracker = Shell.WindowTracker.get_default();
+        this._strip = new St.Widget({layout_manager: new Clutter.FixedLayout()});
+        this._bars = [0, 1].map(side => {
+            const bar = new Taskbar(side, app => this._launch(app, side));
+            this._strip.add_child(bar.actor);
+            return bar;
+        });
+        Main.layoutManager.addChrome(this._strip, {
+            affectsStruts: true, trackFullscreen: true,
+        });
+        this._layout();
+        Main.layoutManager.connectObject('monitors-changed', () => this._layout(), this._strip);
+        Main.overview.connectObject(
+            'showing', () => {
+                this._bars.forEach(bar => bar.menu.close());
+                this._strip.hide();
+            },
+            'hidden', () => this._strip.show(), this._strip);
+        global.display.connectObject(
+            'window-created', (_, w) => this._watch(w),
+            'notify::focus-window', () => this._refresh(),
+            'window-entered-monitor', () => this._refresh(),
+            'window-left-monitor', () => this._refresh(),
+            'workareas-changed', () => this._refresh(), this._strip);
+        global.workspace_manager.connectObject('active-workspace-changed',
+            () => this._refresh(), this._strip);
+        this._tracker.connectObject('tracked-windows-changed',
+            () => this._refresh(), this._strip);
+        for (const actor of global.get_window_actors())
+            this._watch(actor.meta_window, true);
+    }
+
+    _layout() {
+        const monitor = Main.layoutManager.primaryMonitor;
+        if (!monitor)
+            return;
+        const height = Math.round(46 * St.ThemeContext.get_for_stage(global.stage).scale_factor);
+        this._strip.set_position(monitor.x, monitor.y + monitor.height - height);
+        this._strip.set_size(monitor.width, height);
+        this._bars.forEach((bar, side) => {
+            const zone = half(monitor, side);
+            bar.actor.set_position(zone.x - monitor.x, 0);
+            bar.actor.set_size(zone.width, height);
+        });
+        this._strip.visible = !Main.overview.visible;
+        this._refresh();
+    }
+
+    _launch(app, side) {
+        const id = app.get_id();
+        const now = GLib.get_monotonic_time();
+        const queue = (this._launches.get(id) ?? []).filter(item => item.until > now);
+        const existing = !app.can_open_new_window() && app.get_windows().length > 0;
+        if (!existing) {
+            queue.push({side, until: now + 10 * GLib.USEC_PER_SEC});
+            this._launches.set(id, queue);
+        }
+        try {
+            if (app.can_open_new_window())
+                app.open_new_window(-1);
+            else
+                app.activate();
+        } catch (error) {
+            if (!existing)
+                queue.pop();
+            Main.notifyError('UltraSplit', error.message);
+        }
+    }
+
+    _watch(w, existing = false) {
+        if (this._windows.has(w) || w.is_override_redirect() ||
+            w.get_window_type() !== Meta.WindowType.NORMAL)
+            return;
+        const monitor = Main.layoutManager.primaryMonitor;
+        const frame = w.get_frame_rect();
+        const pointer = {x: global.get_pointer()[0], width: 0};
+        const state = new SplitConstraint();
+        state.side = monitor ? sideOf(monitor, frame.width ? frame : pointer,
+            sideOf(monitor, pointer)) : 0;
+        this._windows.set(w, state);
+        state.shown = existing;
+        const place = () => {
+            const id = this._tracker.get_window_app(w)?.get_id();
+            const queue = this._launches.get(id);
+            if (!queue)
+                return;
+            const now = GLib.get_monotonic_time();
+            while (queue.length && queue[0].until < now)
+                queue.shift();
+            if (!queue.length ||
+                !monitor || w.get_monitor() !== monitor.index || w.is_fullscreen())
+                return;
+            const rect = w.get_frame_rect();
+            if (!rect.width)
+                return;
+            state.side = queue.shift().side;
+            if (!queue.length)
+                this._launches.delete(id);
+            if (w.is_maximized())
+                this._refit(w);
+            else if (w.allows_move())
+                w.move_frame(false, centeredX(monitor, state.side, rect.width), rect.y);
+        };
+        const updateSide = () => {
+            const current = Main.layoutManager.primaryMonitor;
+            if (!current || w.get_monitor() !== current.index || w.is_fullscreen() ||
+                w.is_maximized() || !w.get_frame_rect().width)
+                return;
+            const side = sideOf(current, w.get_frame_rect(), state.side);
+            if (side !== state.side) {
+                state.side = side;
+                this._refresh();
+            }
+        };
+        w.connectObject(
+            'position-changed', updateSide,
+            'size-changed', updateSide,
+            'notify::maximized-horizontally', () => {
+                if (!w.is_maximized())
+                    state.wide = undefined;
+            },
+            'notify::minimized', () => this._refresh(),
+            'notify::skip-taskbar', () => this._refresh(),
+            'workspace-changed', () => this._refresh(),
+            'shown', () => {
+                if (!state.shown) {
+                    state.shown = true;
+                    place();
+                    this._refresh();
+                }
+            },
+            'unmanaged', () => {
+                this._windows.delete(w);
+                w.disconnectObject(this._strip);
+                this._refresh();
+            }, this._strip);
+        w.add_external_constraint(state);
+        this._refit(w);
+        this._refresh();
+    }
+
+    _refit(w) {
+        if (w.is_maximized() && !w.is_fullscreen() &&
+            w.get_monitor() === Main.layoutManager.primaryIndex) {
+            const a = w.get_work_area_for_monitor(w.get_monitor());
+            w.move_resize_frame(false, a.x, a.y, a.width, a.height);
+        }
+    }
+
+    _refresh() {
+        if (this._idle)
+            return;
+        this._idle = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
+            this._idle = 0;
+            const workspace = global.workspace_manager.get_active_workspace();
+            const lists = [[], []];
+            for (const [w, state] of this._windows) {
+                if (!w.skip_taskbar && w.located_on_workspace(workspace) &&
+                    w.get_monitor() === Main.layoutManager.primaryIndex)
+                    lists[state.side].push(w);
+            }
+            this._bars.forEach((bar, side) => bar.sync(lists[side], this._tracker));
+            return GLib.SOURCE_REMOVE;
+        });
+    }
+
+    disable() {
+        for (const [w, state] of this._windows) {
+            w.disconnectObject(this._strip);
+            w.remove_external_constraint(state);
+            this._refit(w);
+        }
+        this._bars.forEach(bar => bar.destroy());
+        this._strip.destroy();
+        if (this._idle)
+            GLib.Source.remove(this._idle);
+        this._idle = 0;
+        this._windows.clear();
+        this._launches.clear();
+        this._bars = this._strip = this._tracker = null;
+    }
+}

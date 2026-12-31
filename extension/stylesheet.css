@@ -1,0 +1,19 @@
+.us-bar {
+    background-color: rgba(19, 24, 35, 0.97);
+    border: 1px solid #343d4c;
+    padding: 4px 7px;
+    spacing: 9px;
+    color: #f2f5ff;
+}
+.us-start, .us-task, .us-item { border-radius: 7px; padding: 0 10px; }
+.us-start { background-color: #243e56; color: #8cdeff; }
+.us-task { background-color: #262e3c; border-bottom: 2px solid #657289; }
+.us-task:checked { background-color: #34485e; border-bottom-color: #6edaff; }
+.us-start:hover, .us-task:hover, .us-start:focus, .us-task:focus { background-color: #425673; }
+.us-row { spacing: 7px; }
+.us-title { max-width: 145px; font-size: 10pt; }
+.us-content { width: 315px; spacing: 10px; padding: 8px 15px; }
+.us-heading { font-size: 13pt; font-weight: bold; }
+.us-scroll { height: 335px; }
+.us-item { padding: 7px 8px; }
+.us-item:hover, .us-item:focus { background-color: rgba(125, 162, 204, 0.28); }
