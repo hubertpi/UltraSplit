@@ -11,7 +11,7 @@ import {SystemTray} from './systemTray.js';
 const center = Clutter.ActorAlign.CENTER;
 
 export class Taskbar {
-    constructor(openOverview, launch) {
+    constructor(openOverview, launch, snap) {
         this.actor = new St.BoxLayout({style_class: 'us-bar'});
         this._tasks = new Map();
         const start = new St.Button({
@@ -21,6 +21,7 @@ export class Taskbar {
         });
         this.actor.add_child(start);
         this._launch = launch;
+        this._snap = snap;
         this._manager = new PopupMenu.PopupMenuManager(this.actor);
         this._pins = new St.BoxLayout({style_class: 'us-pins'});
         this._favorites = AppFavorites.getAppFavorites();
@@ -83,18 +84,35 @@ export class Taskbar {
         start.connect('clicked', openOverview);
     }
 
-    _contextMenu(button, app) {
-        if (!app || app.is_window_backed())
+    _contextMenu(button, app, w = null) {
+        const native = app && !app.is_window_backed();
+        if (!native && !w)
             return;
         if (!button._appMenu) {
-            const menu = new AppMenu(button, St.Side.BOTTOM, {favoritesSection: true});
+            const menu = native
+                ? new AppMenu(button, St.Side.BOTTOM, {favoritesSection: true})
+                : new PopupMenu.PopupMenu(button, 0.5, St.Side.BOTTOM);
             Main.uiGroup.add_child(menu.actor);
             menu.actor.hide();
-            menu.setApp(app);
+            if (native)
+                menu.setApp(app);
+            if (w) {
+                const snap = new PopupMenu.PopupMenuItem('Snap Layouts…');
+                snap.add_child(new St.Label({text: 'Super+Z', x_expand: true,
+                    x_align: Clutter.ActorAlign.END, opacity: 155}));
+                menu.addMenuItem(snap, 0);
+                snap.connect('activate', () => {
+                    menu.close({animate: false});
+                    this._snap.open(w);
+                });
+                button._snapItem = snap;
+            }
             this._manager.addMenu(menu);
             button.connect('destroy', () => menu.destroy());
             button._appMenu = menu;
         }
+        if (w)
+            button._snapItem.setSensitive(!w.is_fullscreen() && (w.allows_resize() || w.is_maximized()));
         button._appMenu.toggle();
     }
 
@@ -147,7 +165,7 @@ export class Taskbar {
                 rename();
                 button.connect('clicked', (_, mouse) => {
                     if (mouse === Clutter.BUTTON_SECONDARY)
-                        this._contextMenu(button, app);
+                        this._contextMenu(button, app, w);
                     else if (w.has_focus() && !w.minimized)
                         w.minimize();
                     else

@@ -11,6 +11,7 @@ import {coveredSides, isBrowser} from './fullscreen.js';
 import {Placements, restoreFrame} from './placements.js';
 import {SessionRestore} from './session.js';
 import {SharedPanel} from './systemTray.js';
+import {SnapPicker} from './snap.js';
 import {Taskbar} from './taskbar.js';
 
 function shiftDown() {
@@ -64,11 +65,12 @@ export default class UltraSplit extends Extension {
         this._tracker = Shell.WindowTracker.get_default();
         this._strip = new St.Widget({layout_manager: new Clutter.FixedLayout()});
         this._session = new SessionRestore(this._windows, this._strip);
+        this._snap = new SnapPicker(this._windows);
         this._bars = [0, 1].map(side => {
             const bar = new Taskbar(() => {
                 this._overviewSide = side;
                 Main.overview.toggle();
-            }, (app, fresh) => this._launch(app, side, fresh));
+            }, (app, fresh) => this._launch(app, side, fresh), this._snap);
             this._session.bindSwitch(bar.tray.reopen);
             this._strip.add_child(bar.actor);
             return bar;
@@ -315,6 +317,8 @@ export default class UltraSplit extends Extension {
     }
 
     disable() {
+        this._snap.destroy();
+        this._snap = null;
         this._session.destroy();
         for (const [w, state] of this._windows) {
             w.disconnectObject(this._strip);

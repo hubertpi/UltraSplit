@@ -29,6 +29,25 @@ To restore normal behavior, run `gnome-extensions disable ultrasplit@hubertpi` a
 6. Click the status icons on either bar to open GNOME Quick Settings for network, audio, Bluetooth and other available devices. Click the clock for the calendar and notifications. The power button provides Settings, Log Out and available session actions.
 7. When the window list fills up, use the arrows to reach more windows. They disappear when all the buttons fit.
 
+## Snap Layouts
+
+Press **Super+Z** with a resizable window active or right-click its running taskbar button and select **Snap Layouts**. On supported title bars, pause over maximize for about 400 ms to show the picker below it. A normal maximize click still fills one half.
+
+Hover a zone for a full-size preview and its dimensions in logical pixels. Click to move and resize just that window. The other windows stay put. Move away to dismiss a hover picker. With the shortcut or taskbar picker, use the arrow keys or Tab to cycle through zones, Enter to apply, or Escape to cancel.
+
+| Layout | Available zones |
+| --- | --- |
+| Thirds | Three equal columns |
+| Quarters | Four equal columns |
+| Grid | Two rows of two |
+| Center focus | 25%, 50%, 25% |
+| Wide left | Two thirds, one third |
+| Wide right | One third, two thirds |
+
+Each layout spans the primary display above the taskbars. Gray zones are unavailable when the app reports a larger minimum size. Some apps enforce their own size or aspect ratio.
+
+GNOME does not report individual client-side title bar buttons. Hover estimates the maximize location on the focused window using the configured button order and typical GTK or browser spacing. Use Super+Z or the running window's menu for custom title bars. If another extension owns Super+Z, the other entry points remain available.
+
 ## Browser fullscreen
 
 On the primary display, UltraSplit uses GNOME's browser classification and known browser window classes. It handles a browser's native fullscreen request regardless of the video site. The opposite taskbar remains available. A player that only enlarges an element within the page (such as theater mode) stays under the site's control.
@@ -67,4 +86,4 @@ The local GNOME Shell state file `ultrasplit-placements-v1` contains desktop IDs
 
 ## Development
 
-Run `make test` for geometry, placement, fullscreen and login restore checks and `make pack` for a GNOME extension ZIP. The steps above double as a manual smoke test. Check both bars with two simultaneous maximized windows, switch workspaces, then disable the extension with a window maximized and verify the entire work area is restored.
+Run `make test` for geometry, placement, fullscreen, login restore and layout checks and `make pack` for a GNOME extension ZIP. The steps above double as a manual smoke test. Check both bars with two simultaneous maximized windows, switch workspaces, then disable the extension with a window maximized and verify the entire work area is restored.
