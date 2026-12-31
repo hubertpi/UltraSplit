@@ -26,14 +26,16 @@ To restore normal behavior, run `gnome-extensions disable ultrasplit@hubertpi` a
 3. Drag a restored window across the center. Its task button follows the window center. Click the button to focus, minimize or restore it.
 4. Hold Shift while maximizing a restored window to fill the entire work area. Release Shift after the window maximizes.
 5. Enter true fullscreen in a video player or game to cover the entire monitor, including both taskbars.
+6. Click the status icons on either bar to open GNOME Quick Settings for network, audio, Bluetooth and other available devices. Click the clock for the calendar and notifications. The power button provides Settings, Log Out and available session actions.
+7. When the window list fills up, use the arrows to reach more windows. They disappear when all the buttons fit.
 
-## Scope of the first build
+## Scope
 
 - Uses Mutter's external window constraints so maximized windows retain native restore behavior. Applications still see one physical monitor.
 - Shows normal windows from the current workspace on the primary monitor. Dialogs stay with their parent. Secondary displays keep their usual maximize behavior.
 - Launch placement relies on GNOME matching a new window to its desktop app within ten seconds. Single-instance apps may focus an existing window. Apps with unusual window management or large minimum sizes may behave differently.
 - Shift detection depends on the app forwarding the maximize request while the modifier is held. Browser video fullscreen uses the entire display.
-- GNOME's top panel stays available. This build does not change other extensions or add a second system tray.
+- GNOME's top panel stays available. Third-party tray icons and other extensions stay in their original locations.
 
 ## Development
 

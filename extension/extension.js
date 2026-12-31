@@ -41,7 +41,7 @@ export default class UltraSplit extends Extension {
         this._tracker = Shell.WindowTracker.get_default();
         this._strip = new St.Widget({layout_manager: new Clutter.FixedLayout()});
         this._bars = [0, 1].map(side => {
-            const bar = new Taskbar(side, app => this._launch(app, side));
+            const bar = new Taskbar(app => this._launch(app, side));
             this._strip.add_child(bar.actor);
             return bar;
         });

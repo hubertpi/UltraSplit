@@ -1,30 +1,77 @@
 import Clutter from 'gi://Clutter';
+import GLib from 'gi://GLib';
 import Shell from 'gi://Shell';
 import St from 'gi://St';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 
+import {SystemTray} from './systemTray.js';
+
 const center = Clutter.ActorAlign.CENTER;
 
 export class Taskbar {
-    constructor(side, launch) {
+    constructor(launch) {
         this.actor = new St.BoxLayout({style_class: 'us-bar'});
         this._tasks = new Map();
         this._launch = launch;
         const start = new St.Button({
             style_class: 'us-start', can_focus: true,
-            accessible_name: side ? 'Right applications' : 'Left applications',
+            accessible_name: 'Applications',
             child: new St.Icon({icon_name: 'view-app-grid-symbolic', icon_size: 22}),
         });
         this.actor.add_child(start);
         this._row = new St.BoxLayout({style_class: 'us-row', x_expand: true});
         const tasks = new St.ScrollView({
             x_expand: true, overlay_scrollbars: true,
-            hscrollbar_policy: St.PolicyType.AUTOMATIC,
+            hscrollbar_policy: St.PolicyType.EXTERNAL,
             vscrollbar_policy: St.PolicyType.NEVER,
         });
         tasks.set_child(this._row);
+        const adjust = tasks.hadjustment;
+        const arrow = (direction, name) => {
+            const button = new St.Button({
+                style_class: 'us-control', can_focus: true, visible: false,
+                accessible_name: name,
+                child: new St.Icon({
+                    icon_name: direction < 0 ? 'go-previous-symbolic' : 'go-next-symbolic',
+                    icon_size: 16,
+                }),
+            });
+            button.connect('clicked', () => {
+                adjust.value += direction * Math.max(100, adjust.page_size * 0.8);
+            });
+            return button;
+        };
+        const prev = arrow(-1, 'Previous windows');
+        const next = arrow(1, 'More windows');
+        const overflow = () => {
+            const show = adjust.upper > adjust.page_size + 1;
+            prev.visible = next.visible = show;
+            prev.reactive = adjust.value > 0;
+            next.reactive = adjust.value + adjust.page_size < adjust.upper;
+        };
+        // Changing child visibility during allocation invalidates the bar's layout.
+        let pending = 0;
+        const schedule = () => {
+            if (pending)
+                return;
+            pending = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
+                pending = 0;
+                overflow();
+                return GLib.SOURCE_REMOVE;
+            });
+        };
+        adjust.connectObject('notify::upper', schedule, 'notify::page-size', schedule,
+            'notify::value', schedule, tasks);
+        this._stopOverflow = () => {
+            adjust.disconnectObject(tasks);
+            if (pending)
+                GLib.Source.remove(pending);
+        };
+        this.actor.add_child(prev);
         this.actor.add_child(tasks);
+        this.actor.add_child(next);
+        this.tray = new SystemTray(this.actor);
 
         this.menu = new PopupMenu.PopupMenu(start, 0.1, St.Side.BOTTOM);
         Main.uiGroup.add_child(this.menu.actor);
@@ -36,10 +83,6 @@ export class Taskbar {
             style_class: 'us-content', orientation: Clutter.Orientation.VERTICAL,
         });
         this.menu.box.add_child(content);
-        content.add_child(new St.Label({
-            style_class: 'us-heading',
-            text: side ? 'Right applications' : 'Left applications',
-        }));
         this._search = new St.Entry({
             hint_text: 'Search applications', can_focus: true,
             primary_icon: new St.Icon({icon_name: 'system-search-symbolic'}),
@@ -136,6 +179,8 @@ export class Taskbar {
     }
 
     destroy() {
+        this._stopOverflow();
+        this.tray.destroy();
         this.menu.destroy();
         this.actor.destroy();
         this._tasks.clear();

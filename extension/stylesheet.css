@@ -13,7 +13,13 @@
 .us-row { spacing: 7px; }
 .us-title { max-width: 145px; font-size: 10pt; }
 .us-content { width: 315px; spacing: 10px; padding: 8px 15px; }
-.us-heading { font-size: 13pt; font-weight: bold; }
 .us-scroll { height: 335px; }
 .us-item { padding: 7px 8px; }
 .us-item:hover, .us-item:focus { background-color: rgba(125, 162, 204, 0.28); }
+.us-tray { spacing: 2px; border-left: 1px solid #394555; padding-left: 5px; }
+.us-control { padding: 0 8px; border-radius: 7px; }
+.us-control:hover, .us-control:focus { background-color: #374961; }
+.us-control:active { background-color: #455e7c; }
+.us-indicators { spacing: 6px; }
+.us-clock { font-size: 10pt; font-weight: 600; }
+.us-date { font-size: 9pt; color: #c4d2e6; }
