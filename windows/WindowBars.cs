@@ -21,6 +21,13 @@ internal sealed class WindowBar : Form
     }
 
     [DllImport("shell32.dll")] static extern UIntPtr SHAppBarMessage(uint message, ref AppBarData data);
+    [DllImport("user32.dll")] static extern IntPtr MonitorFromPoint(Point p,uint flags);
+    [DllImport("shcore.dll")] static extern int GetDpiForMonitor(IntPtr monitor,int type,out uint x,out uint y);
+    internal static uint ScreenDpi(Screen screen)
+    {
+        uint x,y;
+        return GetDpiForMonitor(MonitorFromPoint(screen.Bounds.Location,2),0,out x,out y)==0 ? x : 96;
+    }
     [DllImport("user32.dll")] static extern uint GetDpiForWindow(IntPtr window);
     [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr window);
     [DllImport("user32.dll")] static extern bool ShowWindowAsync(IntPtr window, int command);
@@ -53,18 +60,23 @@ internal sealed class WindowBar : Form
     readonly Dictionary<IntPtr, ToolStripButton> buttons = new Dictionary<IntPtr, ToolStripButton>();
     readonly string device;
     readonly IntPtr shell;
-    readonly bool nativeSecondary;
+    readonly bool rightHalf;
+    internal Action RevealNotificationArea;
     readonly ToolStripButton launcher = new ToolStripButton();
     int unit = 1;
+    uint renderedDpi;
+    Font statusFont, symbolFont, startFont;
+    readonly ContextMenuStrip barMenu = new ContextMenuStrip();
     bool registered, positioning;
     internal bool registeredAsAppBar { get { return registered; } }
     const int ShellCallback = 0x8401;
 
-    internal WindowBar(Screen screen)
+    internal WindowBar(Screen screen, bool rightHalf)
     {
         device = screen.DeviceName;
+        this.rightHalf=rightHalf;
         shell = ShellBars.Find(screen);
-        nativeSecondary = !screen.Primary && shell != IntPtr.Zero;
+
         Text = "UltraSplit taskbar";
         ShowInTaskbar = false;
         FormBorderStyle = FormBorderStyle.None;
@@ -78,15 +90,15 @@ internal sealed class WindowBar : Form
         strip.Renderer = new BarRenderer();
         strip.ShowItemToolTips = true;
         strip.AutoSize = false;
-        launcher.Text = "\uE71D";
+        launcher.Text = "\uE782";
         launcher.AccessibleName = launcher.ToolTipText = "Open Start";
         launcher.AutoToolTip = false;
-        launcher.Font = new Font("Segoe MDL2 Assets",15);
+
         launcher.AutoSize = false;
         launcher.Click += delegate { keybd_event(0x5B,0,0,UIntPtr.Zero); keybd_event(0x5B,0,2,UIntPtr.Zero); };
         strip.Items.Add(launcher);
         Controls.Add(strip);
-        status.Dock = screen.Primary ? DockStyle.Left : DockStyle.Right;
+        status.Dock = DockStyle.Right;
         status.AutoSize = false;
         status.LayoutStyle = ToolStripLayoutStyle.HorizontalStackWithOverflow;
         status.GripStyle = ToolStripGripStyle.Hidden;
@@ -94,8 +106,7 @@ internal sealed class WindowBar : Form
         status.BackColor = BackColor;
         status.ForeColor = ForeColor = Color.WhiteSmoke;
         AddControl("\uE70E", "Focus Windows notification icons (Win+B)", delegate {
-            keybd_event(0x5B,0,0,UIntPtr.Zero); keybd_event(0x42,0,0,UIntPtr.Zero);
-            keybd_event(0x42,0,2,UIntPtr.Zero); keybd_event(0x5B,0,2,UIntPtr.Zero);
+            if (RevealNotificationArea!=null) RevealNotificationArea();
         });
         AddControl("\uE839","Network settings",delegate { OpenSettings("ms-settings:network-status"); });
         AddControl("\uE767","Sound settings",delegate { OpenSettings("ms-settings:sound"); });
@@ -109,11 +120,14 @@ internal sealed class WindowBar : Form
         status.Items.Add(clock);
         clock.Text = DateTime.Now.ToShortTimeString()+"\n"+DateTime.Today.ToShortDateString();
         Controls.Add(status);
-        clock.Visible = !nativeSecondary;
-        strip.Visible = !nativeSecondary;
+        barMenu.Items.Add("Exit UltraSplit",null,delegate { Application.ExitThread(); });
+        ContextMenuStrip=barMenu;
+        strip.ContextMenuStrip=barMenu;
+        status.ContextMenuStrip=barMenu;
+
         Bounds = new Rectangle(screen.WorkingArea.Left,screen.WorkingArea.Bottom-36,screen.WorkingArea.Width,36);
         TopMost = true;
-        if (!screen.Primary && !nativeSecondary)
+        if (shell==IntPtr.Zero && (!screen.Primary || !rightHalf))
         {
             var data = Data();
             registered = SHAppBarMessage(0, ref data) != UIntPtr.Zero;
@@ -124,7 +138,7 @@ internal sealed class WindowBar : Form
 
     void AddControl(string glyph, string label, EventHandler handler)
     {
-        var button = new ToolStripButton(glyph) { Font = new Font("Segoe MDL2 Assets", 10),
+        var button = new ToolStripButton(glyph) {
             ToolTipText = label, AccessibleName = label };
         button.Click += handler;
         status.Items.Add(button);
@@ -153,8 +167,25 @@ internal sealed class WindowBar : Form
         positioning = true;
         try
         {
-            int height = HeightFor(Handle);
-            float scale = Math.Max(1f,GetDpiForWindow(Handle)/96f);
+            uint dpi=ScreenDpi(screen);
+            float scale = Math.Max(1f,dpi/96f);
+            if (renderedDpi!=dpi)
+            {
+                var oldStatus=statusFont;
+                var oldSymbol=symbolFont;
+                var oldStart=startFont;
+                statusFont=new Font("Segoe UI",12*scale,GraphicsUnit.Pixel);
+                symbolFont=new Font("Segoe MDL2 Assets",14*scale,GraphicsUnit.Pixel);
+                startFont=new Font("Segoe MDL2 Assets",21*scale,GraphicsUnit.Pixel);
+                launcher.Font=startFont;
+                launcher.ForeColor=Color.FromArgb(113,191,244);
+                foreach (ToolStripItem item in status.Items) item.Font=item==clock ? statusFont : symbolFont;
+                if (oldStatus!=null) oldStatus.Dispose();
+                if (oldSymbol!=null) oldSymbol.Dispose();
+                if (oldStart!=null) oldStart.Dispose();
+                renderedDpi=dpi;
+            }
+            int height = (int)Math.Round(48*scale);
             unit = (int)Math.Round(24*scale);
             strip.ImageScalingSize = new Size(unit,unit);
             strip.Padding = new Padding(unit/4,0,unit/4,0);
@@ -167,9 +198,9 @@ internal sealed class WindowBar : Form
                     TextRenderer.MeasureText(DateTime.Now.ToShortTimeString(),clock.Font).Width)+unit : unit*4/3;
                 item.Size = new Size(width,height-4);
             }
-            status.Width = status.Padding.Horizontal + status.Items.Cast<ToolStripItem>().Where(i=>i!=clock || !nativeSecondary).Sum(i=>i.Width+i.Margin.Horizontal)+unit/3;
-            if (screen.Primary) PrimaryHeight = height;
-            Rectangle area = screen.Primary ? Desktop.Half(screen.WorkingArea, true) : screen.WorkingArea;
+            status.Width = status.Padding.Horizontal + status.Items.Cast<ToolStripItem>().Sum(i=>i.Width+i.Margin.Horizontal)+unit/3;
+            PrimaryHeight = 0;
+            Rectangle area = screen.Bounds;
             if (registered)
             {
                 var data = Data();
@@ -183,29 +214,10 @@ internal sealed class WindowBar : Form
             Rectangle target = new Rectangle(area.Left, area.Bottom-height, area.Width, height);
             Desktop.Rect native;
             if (shell!=IntPtr.Zero && Desktop.GetWindowRect(shell,out native) &&
-                native.Bounds.Width > native.Bounds.Height && native.Bottom==screen.Bounds.Bottom && native.Top>=screen.WorkingArea.Bottom-2)
-            {
-                int end = ShellBars.TrayStart(shell,native.Bounds,screen.Primary ? unit*11 : unit*5);
-                if (screen.Primary)
-                {
-                    int middle=screen.WorkingArea.Left+screen.WorkingArea.Width/2;
-                    if (end>middle+unit*2)
-                    {
-                        target=Rectangle.FromLTRB(middle-status.Width,native.Top,end,native.Bottom);
-                        PrimaryHeight=0;
-                    }
-                }
-                else
-                {
-                    // Keep the shortcuts close to the shell clock on high-DPI monitors.
-                    end=native.Right-Math.Max(96,TextRenderer.MeasureText(DateTime.Today.ToShortDateString(),clock.Font).Width+unit);
-                    int controlsHeight=Math.Min(native.Bounds.Height,Math.Max(32,TextRenderer.MeasureText("Ag",status.Font).Height*3));
-                    foreach (ToolStripItem item in status.Items) item.Height=controlsHeight-4;
-                    target=new Rectangle(end-status.Width,native.Top+(native.Bounds.Height-controlsHeight)/2,status.Width,controlsHeight);
-                }
-            }
+                native.Bottom==screen.Bounds.Bottom && native.Bounds.Height>2 && native.Bounds.Height<screen.Bounds.Height/4)
+                target=new Rectangle(screen.Bounds.Left,native.Top,screen.Bounds.Width,native.Bounds.Height);
+            if (screen.Primary) target=Desktop.Half(target,rightHalf);
             if (Bounds != target) Bounds = target;
-            ShellBars.KeepAboveShell(this,shell);
         }
         finally { positioning = false; }
     }
@@ -225,7 +237,7 @@ internal sealed class WindowBar : Form
         clock.Text = DateTime.Now.ToShortTimeString()+"\n"+DateTime.Today.ToShortDateString();
         clock.ToolTipText = DateTime.Today.ToLongDateString();
         if (Visible == fullscreen) Visible = !fullscreen;
-        if (nativeSecondary) return;
+
         var remaining = new HashSet<IntPtr>(entries.Select(e => e.Handle));
         foreach (var old in buttons.Keys.Where(h => !remaining.Contains(h)).ToArray())
         {
@@ -257,6 +269,13 @@ internal sealed class WindowBar : Form
         }
     }
 
+    void DisposeFonts()
+    {
+        if (statusFont!=null) statusFont.Dispose();
+        if (symbolFont!=null) symbolFont.Dispose();
+        if (startFont!=null) startFont.Dispose();
+    }
+
     protected override void Dispose(bool disposing)
     {
         if (registered) { registered = false; var data = Data(); SHAppBarMessage(1, ref data); }
@@ -264,6 +283,8 @@ internal sealed class WindowBar : Form
         {
             foreach (var button in buttons.Values) if (button.Image!=null) button.Image.Dispose();
             calendar.Dispose();
+            barMenu.Dispose();
+            DisposeFonts();
         }
         base.Dispose(disposing);
     }
@@ -295,13 +316,19 @@ internal sealed class WindowDesktop : IDisposable
     readonly Dictionary<string,WindowBar> bars = new Dictionary<string,WindowBar>();
     readonly int ownPid = Process.GetCurrentProcess().Id;
     readonly RegistryKey positions;
+    WindowBar left;
+    DateTime showNativeUntil;
     string topology = "";
 
 
     internal Action<IntPtr,bool> RestoreHalf;
     internal Func<IntPtr,string> SavedHalf;
     internal WindowDesktop() : this(@"Software\UltraSplit\Positions") {}
-    internal WindowDesktop(string registryPath) { positions = Registry.CurrentUser.CreateSubKey(registryPath); }
+    internal WindowDesktop(string registryPath)
+    {
+
+        positions = Registry.CurrentUser.CreateSubKey(registryPath);
+    }
 
     string AllocateSlot(uint pid, string windowClass)
     {
@@ -361,9 +388,17 @@ internal sealed class WindowDesktop : IDisposable
         string layout = string.Join("|",screens.Select(s => s.DeviceName+s.Primary+s.Bounds+ShellBars.Find(s)));
         if (layout != topology)
         {
+            if (left!=null) left.Dispose();
             foreach (var bar in bars.Values) bar.Dispose();
             bars.Clear();
-            foreach (var screen in screens) bars.Add(screen.DeviceName,new WindowBar(screen));
+            left=new WindowBar(Screen.PrimaryScreen,false);
+            left.RevealNotificationArea=RevealShell;
+            foreach (var screen in screens)
+            {
+                var bar=new WindowBar(screen,true);
+                bar.RevealNotificationArea=RevealShell;
+                bars.Add(screen.DeviceName,bar);
+            }
             topology = layout;
         }
         var seen = new HashSet<IntPtr>();
@@ -413,18 +448,49 @@ internal sealed class WindowDesktop : IDisposable
             return true;
         },IntPtr.Zero);
         foreach (var handle in windows.Keys.Where(h=>!seen.Contains(h)).ToArray()) windows.Remove(handle);
+        bool showNative=DateTime.UtcNow<showNativeUntil;
+        foreach (var screen in screens) ShellBars.SetShellVisibility(screen,showNative,ownPid);
         foreach (var screen in screens)
         {
             var tasks = windows.Values.Where(e=>e.VisibleOnDesktop && e.Title!=null && e.Device==screen.DeviceName && (!screen.Primary || e.Right)).ToList();
-            var bar = bars[screen.DeviceName];
-            if (!bar.registeredAsAppBar || bar.Height!=WindowBar.HeightFor(bar.Handle)) bar.Position(screen);
-            bars[screen.DeviceName].UpdateTasks(tasks,active,fullscreen.Contains(screen.DeviceName));
+            WindowBar bar;
+            if (!bars.TryGetValue(screen.DeviceName,out bar)) continue;
+            bool reveal=showNative && ShellBars.Find(screen)!=IntPtr.Zero;
+            if (screen.Primary)
+            {
+                var local=windows.Values.Where(e=>e.VisibleOnDesktop && e.Device==screen.DeviceName && !e.Right).ToList();
+                left.Position(screen);
+                left.UpdateTasks(local,active,reveal || fullscreen.Contains(screen.DeviceName));
+            }
+            if (!bar.registeredAsAppBar || bar.Height!=(int)(48*WindowBar.ScreenDpi(screen)/96)) bar.Position(screen);
+            bars[screen.DeviceName].UpdateTasks(tasks,active,reveal || fullscreen.Contains(screen.DeviceName));
         }
 
     }
 
+    void RevealShell()
+    {
+        showNativeUntil=DateTime.UtcNow.AddSeconds(10);
+        left.Hide();
+        foreach (var screen in Screen.AllScreens)
+        {
+            if (ShellBars.Find(screen)!=IntPtr.Zero) bars[screen.DeviceName].Hide();
+            ShellBars.SetShellVisibility(screen,true,ownPid);
+        }
+        FocusNotificationArea();
+    }
+
+    [DllImport("user32.dll")] static extern void keybd_event(byte key,byte scan,uint flags,UIntPtr extra);
+    static void FocusNotificationArea()
+    {
+        keybd_event(0x5B,0,0,UIntPtr.Zero); keybd_event(0x42,0,0,UIntPtr.Zero);
+        keybd_event(0x42,0,2,UIntPtr.Zero); keybd_event(0x5B,0,2,UIntPtr.Zero);
+    }
+
     public void Dispose()
     {
+        if (left!=null) left.Dispose();
+        ShellBars.Restore(ownPid);
         foreach(var bar in bars.Values) bar.Dispose();
         positions.Dispose();
     }

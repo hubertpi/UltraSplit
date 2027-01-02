@@ -1,5 +1,8 @@
 using System;
 using System.Drawing;
+
+
+
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
@@ -9,9 +12,9 @@ internal static class ShellBars
     [DllImport("user32.dll", CharSet=CharSet.Unicode)]
     static extern IntPtr FindWindowEx(IntPtr parent, IntPtr previous, string name, string caption);
     [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr window);
-    [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(Point point);
-    [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr window, int level);
-    [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr h, IntPtr order, int x,int y,int width,int height,uint flags);
+
+
+
     [DllImport("user32.dll")] static extern IntPtr SendMessageTimeout(IntPtr window,uint message,IntPtr param,
         IntPtr data,uint flags,uint timeout,out IntPtr result);
 
@@ -20,25 +23,30 @@ internal static class ShellBars
         IntPtr h = IntPtr.Zero;
         string name = screen.Primary ? "Shell_TrayWnd" : "Shell_SecondaryTrayWnd";
         while ((h = FindWindowEx(IntPtr.Zero,h,name,null)) != IntPtr.Zero)
-            if (IsWindowVisible(h) && Screen.FromHandle(h).DeviceName == screen.DeviceName) return h;
+            if (Screen.FromHandle(h).DeviceName == screen.DeviceName) return h;
         return IntPtr.Zero;
     }
 
-    internal static int TrayStart(IntPtr shell, Rectangle row, int fallback)
+    const string Owner = "UltraSplit.HiddenTaskbar.Owner";
+    internal static void SetShellVisibility(Screen screen,bool show,int pid)
     {
-        Desktop.Rect bounds;
-        IntPtr tray = FindWindowEx(shell,IntPtr.Zero,"TrayNotifyWnd",null);
-        if (tray!=IntPtr.Zero && Desktop.GetWindowRect(tray,out bounds) && bounds.Left>row.Left && bounds.Left<row.Right)
-            return bounds.Left;
-        return row.Right-fallback;
+        IntPtr shell=Find(screen);
+        if (shell==IntPtr.Zero) return;
+        if (show)
+        {
+            if (Desktop.GetProp(shell,Owner)==new IntPtr(pid))
+            {
+                Desktop.ShowWindow(shell,8);
+                Desktop.RemoveProp(shell,Owner);
+            }
+        }
+        else if (IsWindowVisible(shell) && Desktop.SetProp(shell,Owner,new IntPtr(pid)))
+            Desktop.ShowWindow(shell,0);
     }
 
-    internal static void KeepAboveShell(Form bar,IntPtr shell)
+    internal static void Restore(int pid)
     {
-        if (shell==IntPtr.Zero || !bar.Visible) return;
-        Point sample = new Point(bar.Left+bar.Width/2,bar.Top+bar.Height/2);
-        if (GetAncestor(WindowFromPoint(sample),2)==shell)
-            SetWindowPos(bar.Handle,new IntPtr(-1),0,0,0,0,0x13);
+        foreach (var screen in Screen.AllScreens) SetShellVisibility(screen,true,pid);
     }
 
     internal static Bitmap AppIcon(IntPtr window,uint pid)

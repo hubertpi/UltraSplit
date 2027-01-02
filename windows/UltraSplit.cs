@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Drawing;
+using System.Diagnostics;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Threading;
@@ -230,12 +231,22 @@ internal sealed class SplitController : NativeWindow, IDisposable
 internal static class Program
 {
     [STAThread]
-    static void Main()
+    static void Main(string[] args)
     {
+        int pid;
+        if (args.Length==2 && args[0]=="--restore-shell" && int.TryParse(args[1],out pid))
+        {
+            try { using (var owner=Process.GetProcessById(pid)) owner.WaitForExit(); }
+            catch (ArgumentException) {}
+            ShellBars.Restore(pid);
+            return;
+        }
         bool first;
         using (var instance = new Mutex(true, @"Local\UltraSplit.Windows", out first))
         {
             if (!first) return;
+            using (var owner=Process.GetCurrentProcess())
+            using (Process.Start(new ProcessStartInfo(Application.ExecutablePath,"--restore-shell "+owner.Id) { UseShellExecute=false, CreateNoWindow=true })) {}
             Application.EnableVisualStyles();
             using (var controller = new SplitController()) Application.Run();
         }
