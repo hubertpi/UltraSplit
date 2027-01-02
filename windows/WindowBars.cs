@@ -36,18 +36,27 @@ internal sealed class WindowBar : Form
 
     sealed class BarRenderer : ToolStripProfessionalRenderer
     {
+        protected override void OnRenderToolStripBackground(ToolStripRenderEventArgs e)
+        {
+            if(e.ToolStrip.BackgroundImage!=null)e.Graphics.DrawImageUnscaled(e.ToolStrip.BackgroundImage,0,0);
+            else base.OnRenderToolStripBackground(e);
+        }
         protected override void OnRenderToolStripBorder(ToolStripRenderEventArgs e) {}
         protected override void OnRenderButtonBackground(ToolStripItemRenderEventArgs e)
         {
             var button = (ToolStripButton)e.Item;
             if (button.Selected || button.Checked)
             {
-                using (var brush = new SolidBrush(button.Selected ? Color.FromArgb(64,70,80) : Color.FromArgb(49,57,69)))
+                using (var brush = new SolidBrush(Color.FromArgb(button.Selected ? 35 : 22,Color.White)))
                     e.Graphics.FillRectangle(brush,new Rectangle(2,3,button.Width-4,button.Height-6));
             }
-            if (button.Checked)
-                using (var brush = new SolidBrush(Color.FromArgb(118,191,239)))
-                    e.Graphics.FillRectangle(brush,button.Width/3,button.Height-5,button.Width/3,3);
+            if (button.Tag is List<WindowEntry>)
+            {
+                int width=Math.Max(5,button.Width*(button.Checked ? 16 : 6)/44);
+                int height=Math.Max(2,button.Height*3/48);
+                using(var brush=new SolidBrush(button.Checked ? Color.FromArgb(118,191,239) : Color.FromArgb(151,155,161)))
+                    e.Graphics.FillRectangle(brush,(button.Width-width)/2,button.Height-height-2,width,height);
+            }
         }
     }
 
@@ -57,7 +66,12 @@ internal sealed class WindowBar : Form
     readonly ToolStripDropDown calendar = new ToolStripDropDown();
     readonly MonthCalendar month = new MonthCalendar { MaxSelectionCount = 1 };
     [DllImport("user32.dll")] static extern void keybd_event(byte key, byte scan, uint flags, UIntPtr extra);
-    readonly Dictionary<IntPtr, ToolStripButton> buttons = new Dictionary<IntPtr, ToolStripButton>();
+    readonly Dictionary<string, ToolStripButton> buttons = new Dictionary<string, ToolStripButton>();
+    readonly BarSurface surface=new BarSurface();
+    readonly Timer hover=new Timer {Interval=450};
+    ToolStripButton hovered;
+    WindowPreviews previews;
+    LocalStart localStart;
     readonly string device;
     readonly IntPtr shell;
     readonly bool rightHalf;
@@ -66,6 +80,7 @@ internal sealed class WindowBar : Form
     readonly Panel trayHit=new Panel();
     readonly NativeTray mirror=new NativeTray();
     internal bool NativeMode;
+    internal IntPtr LeftTrayHandle;
     int unit = 1;
     uint renderedDpi;
     Font statusFont, symbolFont, startFont;
@@ -85,12 +100,12 @@ internal sealed class WindowBar : Form
         FormBorderStyle = FormBorderStyle.None;
         StartPosition = FormStartPosition.Manual;
         AutoScaleMode = AutoScaleMode.None;
-        BackColor = Color.FromArgb(30, 33, 40);
+        BackColor = Color.FromArgb(34,34,34);
         strip.Dock = DockStyle.Fill;
         strip.BackColor = BackColor;
         strip.ForeColor = Color.WhiteSmoke;
         strip.GripStyle = ToolStripGripStyle.Hidden;
-        strip.Renderer = new BarRenderer();
+        strip.Renderer = new BarRenderer {RoundedEdges=false};
         strip.ShowItemToolTips = true;
         strip.AutoSize = false;
         launcher.Text = "Start";
@@ -98,14 +113,15 @@ internal sealed class WindowBar : Form
         launcher.AutoToolTip = false;
 
         launcher.AutoSize = false;
-        launcher.Click += delegate { keybd_event(0x5B,0,0,UIntPtr.Zero); keybd_event(0x5B,0,2,UIntPtr.Zero); };
+        launcher.Click += delegate { OpenStart(); };
+        hover.Tick+=delegate{hover.Stop();if(hovered!=null && hovered.Selected)ShowPreviews(hovered);};
         strip.Items.Add(launcher);
         Controls.Add(strip);
         status.Dock = DockStyle.Right;
         status.AutoSize = false;
         status.LayoutStyle = ToolStripLayoutStyle.HorizontalStackWithOverflow;
         status.GripStyle = ToolStripGripStyle.Hidden;
-        status.Renderer = new BarRenderer();
+        status.Renderer = new BarRenderer {RoundedEdges=false};
         status.BackColor = BackColor;
         status.ForeColor = ForeColor = Color.WhiteSmoke;
         AddControl("\uE70E", "Focus Windows notification icons (Win+B)", delegate {
@@ -195,9 +211,10 @@ internal sealed class WindowBar : Form
             int height = (int)Math.Round(48*scale);
             unit = (int)Math.Round(24*scale);
             strip.ImageScalingSize = new Size(unit,unit);
-            strip.Padding = new Padding(unit/4,0,unit/4,0);
+            strip.Padding = Padding.Empty;
             status.Padding = new Padding(unit/3,0,unit/3,0);
-            launcher.Size = new Size(unit*2,height-4);
+            launcher.Margin=Padding.Empty;
+            launcher.Size = new Size((int)Math.Round(55*scale),height);
             foreach (ToolStripItem item in status.Items)
             {
                 item.AutoSize = false;
@@ -243,10 +260,15 @@ internal sealed class WindowBar : Form
                 trayHit.Bounds=new Rectangle(ClientSize.Width-trayWidth,0,trayWidth,ClientSize.Height);
                 trayHit.Visible=true;
                 trayHit.BringToFront();
-                if(strip.Visible) strip.Padding=new Padding(unit/4,0,trayWidth+unit/4,0);
+                if(strip.Visible) strip.Padding=new Padding(0,0,trayWidth,0);
                 mirror.Connect(this,trayHit.Bounds,primaryShell,tray);
             }
             else {trayHit.Visible=false;mirror.Dispose();}
+            var start=NativeTray.Locate(primaryShell,"Start");
+            if(strip.Visible && launcher.Image==null && !start.IsEmpty){
+                launcher.Image=BarSurface.StartIcon(primaryShell,start);
+                if(launcher.Image!=null)launcher.DisplayStyle=ToolStripItemDisplayStyle.Image;
+            }
         }
         finally { positioning = false; }
     }
@@ -274,35 +296,79 @@ internal sealed class WindowBar : Form
         clock.ToolTipText = DateTime.Today.ToLongDateString();
         if (Visible == fullscreen) Visible = !fullscreen;
 
-        var remaining = new HashSet<IntPtr>(entries.Select(e => e.Handle));
-        foreach (var old in buttons.Keys.Where(h => !remaining.Contains(h)).ToArray())
-        {
-            strip.Items.Remove(buttons[old]);
-            if (buttons[old].Image!=null) buttons[old].Image.Dispose();
-            buttons[old].Dispose();
-            buttons.Remove(old);
-        }
-        foreach (var entry in entries)
-        {
-            IntPtr handle = entry.Handle;
-            ToolStripButton button;
-            if (!buttons.TryGetValue(handle, out button))
-            {
-                button = new ToolStripButton { AutoSize = false, DisplayStyle = ToolStripItemDisplayStyle.Image, Image = ShellBars.AppIcon(handle,entry.Pid),
-                    TextAlign = ContentAlignment.MiddleLeft, ForeColor = Color.WhiteSmoke };
-                button.Click += delegate {
-                    if (Desktop.IsIconic(handle)) { ShowWindowAsync(handle, 9); SetForegroundWindow(handle); }
-                    else if (Desktop.GetForegroundWindow() == handle) ShowWindowAsync(handle, 6);
-                    else SetForegroundWindow(handle);
-                };
-                buttons.Add(handle, button);
-                strip.Items.Add(button);
+        if(NativeMode && strip.Visible){
+            var primary=Screen.FromHandle(Handle).Primary;
+            var explorer=ShellBars.Find(Screen.PrimaryScreen);
+            int width=primary?Width:trayHit.Left;
+            var right=new Point(Left+width,Top);
+            var leftEdge=primary?new Point(Left-1,Top):right;
+            if(surface.Refresh(new Rectangle(Left,Top,width,Height),leftEdge,primary?LeftTrayHandle:Handle,right,primary?explorer:Handle)){
+                BackColor=strip.BackColor=surface.Image.GetPixel(0,Height/2);
+                strip.BackgroundImageLayout=ImageLayout.None;
+                strip.BackgroundImage=surface.Image;
+                strip.Invalidate();
             }
-            button.Size = new Size(unit*2, Height-4);
-            button.Text = entry.Title.Replace("&","&&");
-            button.AccessibleName = button.ToolTipText = entry.Title;
-            button.Checked = handle == active;
         }
+        var groups=entries.GroupBy(e=>e.AppKey).ToDictionary(g=>g.Key,g=>g.ToList());
+        foreach(var key in buttons.Keys.Where(k=>!groups.ContainsKey(k)).ToArray()){
+            var old=buttons[key];
+            if(hovered==old){hover.Stop();hovered=null;}
+            if(previews!=null && !previews.IsDisposed && ((List<WindowEntry>)old.Tag).Any(e=>previews.ContainsWindow(e.Handle)))previews.Close();
+            strip.Items.Remove(old);if(old.Image!=null)old.Image.Dispose();old.Dispose();buttons.Remove(key);
+        }
+        foreach(var group in groups){
+            ToolStripButton button;
+            var items=group.Value;
+            if(!buttons.TryGetValue(group.Key,out button)){
+                button=new ToolStripButton {AutoSize=false,DisplayStyle=ToolStripItemDisplayStyle.Image,
+                    Image=ShellBars.AppIcon(items[0].Handle,items[0].Pid),AutoToolTip=false};
+                button.MouseEnter+=delegate{hovered=button;hover.Stop();hover.Start();};
+                button.MouseLeave+=delegate{hover.Stop();};
+                button.Click+=delegate{
+                    hover.Stop();var local=(List<WindowEntry>)button.Tag;
+                    if(local.Count>1){ShowPreviews(button);return;}
+                    if(previews!=null && !previews.IsDisposed)previews.Close();
+                    var h=local[0].Handle;
+                    if(Desktop.GetForegroundWindow()==h && !Desktop.IsIconic(h))ShowWindowAsync(h,6);
+                    else FocusWindow(h);
+                };
+                button.MouseUp+=delegate(object sender,MouseEventArgs e){if(e.Button==MouseButtons.Right)ShowPreviews(button);};
+                buttons.Add(group.Key,button);strip.Items.Add(button);
+            }
+            button.Tag=items;
+            button.AccessibleName=items.Count==1?items[0].Title:items[0].Title+" ("+items.Count+" windows)";
+            button.Margin=Padding.Empty;
+            button.Size=new Size((int)Math.Round(44*renderedDpi/96.0),Height);
+            button.Checked=items.Any(e=>e.Handle==active);
+        }
+    }
+
+    Rectangle RegionBounds()
+    {
+        var screen=Screen.FromHandle(Handle);
+        return screen.Primary ? Desktop.Half(screen.Bounds,rightHalf) : screen.Bounds;
+    }
+    void OpenStart()
+    {
+        if(localStart!=null && !localStart.IsDisposed){localStart.Close();return;}
+        if(previews!=null && !previews.IsDisposed)previews.Close();
+        localStart=new LocalStart(RegionBounds(),Top,renderedDpi/96f);
+        localStart.Show();localStart.Activate();
+    }
+    static void FocusWindow(IntPtr h)
+    {
+        if(Desktop.IsIconic(h))ShowWindowAsync(h,9);
+        SetForegroundWindow(h);
+    }
+    void ShowPreviews(ToolStripButton button)
+    {
+        if(button.IsDisposed || button.Tag==null)return;
+        if(localStart!=null && !localStart.IsDisposed)return;
+        if(previews!=null && !previews.IsDisposed)previews.Close();
+        var anchor=strip.RectangleToScreen(button.Bounds);
+        anchor.Y=Top;anchor.Height=Height;
+        previews=new WindowPreviews((List<WindowEntry>)button.Tag,anchor,RegionBounds(),renderedDpi/96f,FocusWindow);
+        previews.Show();
     }
 
     void DisposeFonts()
@@ -320,7 +386,12 @@ internal sealed class WindowBar : Form
             foreach (var button in buttons.Values) if (button.Image!=null) button.Image.Dispose();
             calendar.Dispose();
             mirror.Dispose();
+            if(launcher.Image!=null)launcher.Image.Dispose();
+            hover.Dispose();
+            if(previews!=null && !previews.IsDisposed)previews.Close();
+            if(localStart!=null && !localStart.IsDisposed)localStart.Close();
             barMenu.Dispose();
+            surface.Dispose();
             DisposeFonts();
         }
         base.Dispose(disposing);
@@ -331,7 +402,10 @@ internal sealed class WindowEntry
 {
     internal IntPtr Handle;
     internal uint Pid;
-    internal string Slot, Title, Device, LastSaved;
+    internal string Slot, Title, Device, LastSaved, AppKey, Prefix, SavedTitle;
+    internal bool MayRestore;
+    internal DateTime FirstSeen, ReopenBatch;
+    internal Rectangle FirstBounds;
     internal bool Right, VisibleOnDesktop;
 }
 
@@ -354,6 +428,9 @@ internal sealed class WindowDesktop : IDisposable
     readonly int ownPid = Process.GetCurrentProcess().Id;
     readonly RegistryKey positions;
     readonly NativeLeft nativeLeft;
+    readonly WindowIdentities identities;
+    readonly Dictionary<IntPtr,uint> startup=new Dictionary<IntPtr,uint>();
+    bool firstScan=true;
     WindowBar left;
     DateTime showNativeUntil;
     string topology = "";
@@ -367,9 +444,11 @@ internal sealed class WindowDesktop : IDisposable
 
         nativeLeft=new NativeLeft(ownPid);
         positions = Registry.CurrentUser.CreateSubKey(registryPath);
+        identities=new WindowIdentities(positions);
+        EnumWindows(delegate(IntPtr h,IntPtr unused){uint pid;GetWindowThreadProcessId(h,out pid);startup[h]=pid;return true;},IntPtr.Zero);
     }
 
-    string AllocateSlot(uint pid, string windowClass)
+    string AppPrefix(uint pid, string windowClass)
     {
         IntPtr process = OpenProcess(0x1000,false,pid);
         if (process == IntPtr.Zero) return null;
@@ -378,10 +457,7 @@ internal sealed class WindowDesktop : IDisposable
             int size = 32768;
             var path = new StringBuilder(size);
             if (!QueryFullProcessImageName(process,0,path,ref size)) return null;
-            string prefix = path.ToString().ToUpperInvariant() + "|" + windowClass + "|";
-            int slot = 0;
-            while (windows.Values.Any(w => w.Slot == prefix + slot && IsWindowVisible(w.Handle))) slot++;
-            return prefix + slot;
+            return path.ToString().ToUpperInvariant() + "|" + windowClass + "|";
         }
         finally { CloseHandle(process); }
     }
@@ -421,6 +497,79 @@ internal sealed class WindowDesktop : IDisposable
         Desktop.Move(entry.Handle,new Rectangle(area.Left+left,area.Top+top,width,height));
     }
 
+    internal void ObserveWindow(IntPtr h,uint pid,string windowClass,string title,Screen[] screens,IntPtr active,HashSet<string> fullscreen)
+    {
+        WindowEntry entry;
+        if (!windows.TryGetValue(h,out entry) || entry.Pid!=pid)
+        {
+            uint startupPid;
+            entry = new WindowEntry {Handle=h,Pid=pid,FirstSeen=DateTime.UtcNow,
+                MayRestore=!firstScan && !(startup.TryGetValue(h,out startupPid) && startupPid==pid)};
+            if ((Style(h,-16)&0x00C40000)==0x00C40000) entry.Prefix=AppPrefix(pid,windowClass);
+            if(entry.Prefix!=null)
+            {
+                // A second window in an established app session is a new window, not an app reopen.
+                var sibling=windows.Values.FirstOrDefault(w=>w.Prefix==entry.Prefix && IsLive(w));
+                entry.ReopenBatch=sibling==null && entry.MayRestore ? entry.FirstSeen :
+                    sibling==null ? DateTime.MinValue : sibling.ReopenBatch;
+                if(entry.FirstSeen-entry.ReopenBatch>TimeSpan.FromSeconds(10))entry.MayRestore=false;
+            }
+            entry.AppKey=entry.Prefix==null ? "pid:"+pid : entry.Prefix.Substring(0,entry.Prefix.IndexOf('|'));
+            windows[h]=entry;
+        }
+        entry.VisibleOnDesktop = true;
+        entry.Title = title;
+        if (Desktop.IsIconic(h) && entry.Device!=null) return;
+        Desktop.Rect rect;
+        if (!Desktop.GetWindowRect(h,out rect)) return;
+        if(entry.Prefix!=null && entry.Slot==null && !Desktop.IsIconic(h))
+        {
+            if(entry.FirstBounds.IsEmpty)entry.FirstBounds=rect.Bounds;
+            if(entry.FirstBounds!=rect.Bounds || Desktop.GetAsyncKeyState(1)<0)entry.MayRestore=false;
+            var occupied=windows.Values.Where(w=>w!=entry && w.Slot!=null && IsLive(w)).Select(w=>w.Slot).ToArray();
+            // Allow browsers to replace a provisional startup title before deciding which window this is.
+            if(!entry.MayRestore || DateTime.UtcNow-entry.FirstSeen>=TimeSpan.FromMilliseconds(900))
+            {
+                string match=identities.Match(entry.Prefix,entry.Title,occupied);
+                if(match!=null)
+                {
+                    entry.Slot=match;
+                    if(entry.MayRestore){Restore(entry,screens);Desktop.GetWindowRect(h,out rect);}
+                }
+                else if(!entry.MayRestore || DateTime.UtcNow-entry.FirstSeen>=TimeSpan.FromSeconds(4))
+                    entry.Slot=identities.Adopt(entry.Prefix,entry.Title,occupied);
+            }
+        }
+        if(entry.Slot!=null && entry.SavedTitle!=entry.Title)
+        {
+            identities.Remember(entry.Slot,entry.Title);
+            entry.SavedTitle=entry.Title;
+        }
+        var screen = Screen.FromHandle(h);
+        entry.Device = screen.DeviceName;
+        entry.Right = rect.Left + rect.Bounds.Width/2 >= screen.WorkingArea.Left + screen.WorkingArea.Width/2;
+        if (active==h && !Desktop.IsZoomed(h) && rect.Bounds.Contains(screen.Bounds)) fullscreen.Add(entry.Device);
+        if (entry.Slot!=null && !Desktop.IsIconic(h) && !Desktop.IsZoomed(h) && (Style(h,-16)&0x00C00000)!=0 && rect.Bounds.IntersectsWith(screen.Bounds))
+        {
+            var area = screen.WorkingArea;
+            string value = string.Join("|",entry.Device,rect.Left-area.Left,rect.Top-area.Top,rect.Bounds.Width,rect.Bounds.Height,screen.Bounds.Width,screen.Bounds.Height,SavedHalf==null ? "" : SavedHalf(h));
+            if (entry.LastSaved!=value) { positions.SetValue(entry.Slot,value); entry.LastSaved=value; }
+        }
+    }
+
+    internal void FinishScan(HashSet<IntPtr> seen)
+    {
+        firstScan=false;
+        foreach(var h in startup.Keys.Where(h=>!seen.Contains(h)).ToArray())startup.Remove(h);
+        foreach (var handle in windows.Keys.Where(h=>!seen.Contains(h)).ToArray()) windows.Remove(handle);
+    }
+
+    static bool IsLive(WindowEntry entry)
+    {
+        uint pid;
+        return GetWindowThreadProcessId(entry.Handle,out pid)!=0 && pid==entry.Pid;
+    }
+
     internal void Refresh()
     {
         var screens = Screen.AllScreens;
@@ -446,6 +595,9 @@ internal sealed class WindowDesktop : IDisposable
         EnumWindows(delegate(IntPtr h, IntPtr unused) {
             uint pid;
             GetWindowThreadProcessId(h,out pid);
+            seen.Add(h);
+            WindowEntry previousEntry;
+            if(windows.TryGetValue(h,out previousEntry))previousEntry.VisibleOnDesktop=false;
             if (pid == ownPid || !IsWindowVisible(h) || (Style(h,-20)&0x80)!=0 || GetWindow(h,4)!=IntPtr.Zero) return true;
             var title = new StringBuilder(512);
             if (GetWindowText(h,title,title.Capacity)==0) return true;
@@ -453,7 +605,6 @@ internal sealed class WindowDesktop : IDisposable
             GetClassName(h,name,name.Capacity);
             string windowClass = name.ToString();
             if (windowClass=="Progman" || windowClass=="WorkerW" || windowClass.StartsWith("Shell_")) return true;
-            seen.Add(h);
             int cloaked;
             if (DwmGetWindowAttribute(h,14,out cloaked,4)==0 && cloaked!=0)
             {
@@ -461,35 +612,14 @@ internal sealed class WindowDesktop : IDisposable
                 if (windows.TryGetValue(h,out hidden)) hidden.VisibleOnDesktop = false;
                 return true;
             }
-            WindowEntry entry;
-            if (!windows.TryGetValue(h,out entry) || entry.Pid!=pid)
-            {
-                entry = new WindowEntry {Handle=h,Pid=pid};
-                if ((Style(h,-16)&0x00C40000)==0x00C40000) entry.Slot = AllocateSlot(pid,windowClass);
-                windows[h]=entry;
-                Restore(entry,screens);
-            }
-            entry.VisibleOnDesktop = true;
-            entry.Title = title.ToString();
-            if (Desktop.IsIconic(h) && entry.Device!=null) return true;
-            Desktop.Rect rect;
-            if (!Desktop.GetWindowRect(h,out rect)) return true;
-            var screen = Screen.FromHandle(h);
-            entry.Device = screen.DeviceName;
-            entry.Right = rect.Left + rect.Bounds.Width/2 >= screen.WorkingArea.Left + screen.WorkingArea.Width/2;
-            if (active==h && !Desktop.IsZoomed(h) && rect.Bounds.Contains(screen.Bounds)) fullscreen.Add(entry.Device);
-            if (entry.Slot!=null && !Desktop.IsIconic(h) && !Desktop.IsZoomed(h) && (Style(h,-16)&0x00C00000)!=0 && rect.Bounds.IntersectsWith(screen.Bounds))
-            {
-                var area = screen.WorkingArea;
-                string value = string.Join("|",entry.Device,rect.Left-area.Left,rect.Top-area.Top,rect.Bounds.Width,rect.Bounds.Height,screen.Bounds.Width,screen.Bounds.Height,SavedHalf==null ? "" : SavedHalf(h));
-                if (entry.LastSaved!=value) { positions.SetValue(entry.Slot,value); entry.LastSaved=value; }
-            }
+            ObserveWindow(h,pid,windowClass,title.ToString(),screens,active,fullscreen);
             return true;
         },IntPtr.Zero);
-        foreach (var handle in windows.Keys.Where(h=>!seen.Contains(h)).ToArray()) windows.Remove(handle);
+        FinishScan(seen);
         bool showNative=DateTime.UtcNow<showNativeUntil;
         var primary=Screen.PrimaryScreen;
         var explorer=ShellBars.Find(primary);
+
         ShellBars.SetShellVisibility(primary,true,ownPid);
         bool native=nativeLeft.Arrange(explorer,primary.Bounds,NativeTray.Locate(explorer));
         foreach(var screen in screens) ShellBars.SetShellVisibility(screen,showNative || (native && screen.Primary),ownPid);
@@ -507,6 +637,7 @@ internal sealed class WindowDesktop : IDisposable
                 left.Position(screen);
                 left.UpdateTasks(local,active,reveal || fullscreen.Contains(screen.DeviceName));
             }
+            bar.LeftTrayHandle=left.Handle;
             bool modeChanged=bar.NativeMode!=native;
             bar.NativeMode=native;
             if (!bar.registeredAsAppBar || modeChanged || bar.Height!=(int)(48*WindowBar.ScreenDpi(screen)/96)) bar.Position(screen);
@@ -541,6 +672,7 @@ internal sealed class WindowDesktop : IDisposable
         nativeLeft.Dispose();
         ShellBars.Restore(ownPid);
         foreach(var bar in bars.Values) bar.Dispose();
+        identities.Dispose();
         positions.Dispose();
     }
 }

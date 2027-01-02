@@ -25,10 +25,10 @@ internal sealed class NativeTray : IDisposable
     [DllImport("user32.dll")] static extern void mouse_event(uint flags,int x,int y,uint data,UIntPtr extra);
     IntPtr thumbnail, source;
     Rectangle nativeBounds;
-    internal static Rectangle Locate(IntPtr shell)
+    internal static Rectangle Locate(IntPtr shell,string childClass="TrayNotifyWnd")
     {
         Desktop.Rect r;
-        var tray=FindWindowEx(shell,IntPtr.Zero,"TrayNotifyWnd",null);
+        var tray=FindWindowEx(shell,IntPtr.Zero,childClass,null);
         return tray!=IntPtr.Zero && Desktop.GetWindowRect(tray,out r) ? r.Bounds : Rectangle.Empty;
     }
     static Desktop.Rect Rect(Rectangle r)
