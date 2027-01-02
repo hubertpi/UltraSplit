@@ -1,6 +1,28 @@
 # UltraSplit
 
-A GNOME Shell 51 extension for using the primary display as two equal work areas. On a 5120 × 1440 desktop at 100% scale, each half is 2560 pixels wide. Both halves share one wallpaper, workspace and desktop.
+UltraSplit divides the primary display into two equal work areas. On a 5120 × 1440 desktop at 100% scale, each half is 2560 pixels wide. The repository includes a Windows tray app and a GNOME Shell 51 extension for Ubuntu.
+
+## Windows
+
+From the repository root, build and launch the portable app in Windows PowerShell on Windows 10 or 11. The build uses the .NET Framework compiler included with Windows.
+
+```powershell
+.\windows\build.ps1
+.\windows\bin\UltraSplit.exe
+```
+
+| To | Action |
+| --- | --- |
+| Fill the left or right half | Focus a resizable window on the primary display and press **Ctrl+Alt+Left** or **Ctrl+Alt+Right**. |
+| Maximize into the current half | Maximize the active window normally. Its center before maximizing selects the half. |
+| Restore the original size and position | Press **Ctrl+Alt+Down** while the split window is active. |
+| Maximize across the whole screen | Hold **Shift** through the maximize action. |
+| Use only the placement shortcuts | Right-click the UltraSplit notification icon and clear **Split when maximizing** for this session. |
+| Quit | Choose **Exit UltraSplit** in the tray menu. |
+
+Both halves use the Windows work area, leaving space for the taskbar. Placed windows remain ordinary, resizable windows on one physical monitor. Windows continues to manage fullscreen apps and secondary displays. Automatic splitting watches maximize transitions on the focused window. Apps that launch already maximized can be placed with the shortcuts. Elevated windows may reject placement, and apps with a minimum width larger than a half can extend across the divider. The tray menu indicates if another program already owns a shortcut. Original window positions are held for the current run.
+
+## Ubuntu
 
 ## Install from source
 

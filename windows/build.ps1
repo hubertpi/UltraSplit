@@ -1,0 +1,11 @@
+param([string]$OutputDirectory = (Join-Path $PSScriptRoot 'bin'))
+$ErrorActionPreference = 'Stop'
+$compiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+if (!(Test-Path $compiler)) {
+    $compiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework\v4.0.30319\csc.exe'
+}
+$null = New-Item -ItemType Directory -Force $OutputDirectory
+$exe = Join-Path $OutputDirectory 'UltraSplit.exe'
+& $compiler /nologo /target:winexe /platform:anycpu /optimize+ "/out:$exe" "/win32manifest:$PSScriptRoot\app.manifest" /r:System.Windows.Forms.dll /r:System.Drawing.dll "$PSScriptRoot\UltraSplit.cs"
+if ($LASTEXITCODE) { throw 'UltraSplit build failed' }
+Write-Output $exe
