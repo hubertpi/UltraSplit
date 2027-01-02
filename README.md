@@ -20,11 +20,15 @@ From the repository root, build and launch the portable app in Windows PowerShel
 | Use only the placement shortcuts | Right-click the UltraSplit notification icon and clear **Split when maximizing** for this session. |
 | Quit | Choose **Exit UltraSplit** in the tray menu. |
 
-Both halves use the Windows work area, leaving space for the taskbar. Placed windows remain ordinary, resizable windows on one physical monitor. Windows continues to manage fullscreen apps and secondary displays. Automatic splitting watches maximize transitions on the focused window. Apps that launch already maximized can be placed with the shortcuts. Elevated windows may reject placement, and apps with a minimum width larger than a half can extend across the divider. The tray menu indicates if another program already owns a shortcut. Original window positions are held for the current run.
+The right half of the primary display has a window list above the Windows taskbar. Each secondary monitor gets a bottom taskbar that reserves its own space. Click a window button to focus it, minimize the active window, or restore a minimized window. The right edge of each bar has a clock with a pop-up calendar, buttons for Windows sound and network settings, and a chevron that focuses the native notification area (Win+B). Third-party app icons live in that native area.
 
-## Ubuntu
+UltraSplit recalculates the midpoint from the current primary work area. When the resolution, scaling, or available taskbar space changes, windows placed with UltraSplit refit their assigned half. Manually moving or resizing a placed window releases it from that half. The bars follow the current monitor layout.
 
-## Install from source
+Window positions persist under `HKCU\Software\UltraSplit\Positions`. On startup and as windows reopen, UltraSplit matches resizable windows by executable path, window class and available instance slot. It restores the monitor and rectangle, scaling saved coordinates when the monitor resolution changes. Saved halves use the current split geometry. Multiple windows with the same executable and class may exchange positions if opened in a different order. Window titles appear only on the live taskbars. Exit UltraSplit before deleting the registry key to clear saved positions.
+
+Automatic splitting watches maximize transitions on the focused primary-display window. Apps that launch already maximized can be placed with the shortcuts. Elevated windows may reject placement, and apps with a minimum width larger than a half can extend across the divider. The tray menu indicates if another program already owns a shortcut. Ctrl+Alt+Down restores the pre-split bounds recorded during the current run.
+
+## Ubuntu installation
 
 Run these commands from the repository root as your normal desktop user.
 

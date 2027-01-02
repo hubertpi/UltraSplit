@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Drawing;
+using System.Linq;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Windows.Forms;
@@ -49,7 +50,7 @@ internal static class Desktop
         return SetWindowPos(window, IntPtr.Zero, bounds.X, bounds.Y, bounds.Width, bounds.Height, 0x14);
     }
 
-    internal static bool Snap(IntPtr window, bool right, out Rectangle original)
+    internal static bool Snap(IntPtr window, bool right, Rectangle area, out Rectangle original)
     {
         original = Rectangle.Empty;
         if (!Eligible(window)) return false;
@@ -59,7 +60,8 @@ internal static class Desktop
         if (!IsZoomed(window) && GetWindowRect(window, out outer))
         {
             original = outer.Bounds;
-            Rectangle zone = Half(Screen.PrimaryScreen.WorkingArea, right);
+            Rectangle zone = Half(area, right);
+            if (right) zone.Height -= WindowBar.PrimaryHeight;
             // Windows includes invisible resize borders in GetWindowRect.
             if (DwmGetWindowAttribute(window, 9, out frame, Marshal.SizeOf(typeof(Rect))) == 0)
                 zone = Rectangle.FromLTRB(zone.Left + outer.Left - frame.Left, zone.Top + outer.Top - frame.Top,
@@ -73,6 +75,14 @@ internal static class Desktop
 
 internal sealed class SplitController : NativeWindow, IDisposable
 {
+    readonly WindowDesktop desktop;
+    sealed class Placement
+    {
+        internal bool Right;
+        internal Rectangle Applied, WorkArea;
+        internal int BarHeight;
+    }
+    readonly Dictionary<IntPtr, Placement> placed = new Dictionary<IntPtr, Placement>();
     readonly Dictionary<IntPtr, Rectangle> restore = new Dictionary<IntPtr, Rectangle>();
     readonly string marker = "UltraSplit." + Guid.NewGuid().ToString("N");
     readonly System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer();
@@ -84,9 +94,13 @@ internal sealed class SplitController : NativeWindow, IDisposable
     Rectangle previousBounds;
     int ticks;
 
-    internal SplitController()
+    internal SplitController() : this(new WindowDesktop()) {}
+    internal SplitController(WindowDesktop windowDesktop)
     {
         CreateHandle(new CreateParams());
+        desktop = windowDesktop;
+        desktop.SavedHalf = delegate(IntPtr h) { Placement p; return placed.TryGetValue(h,out p) ? (p.Right ? "R" : "L") : ""; };
+        desktop.RestoreHalf = delegate(IntPtr h, bool right) { Place(h,right); };
         automatic = new ToolStripMenuItem("Split when maximizing") { CheckOnClick = true, Checked = true };
         menu.Items.Add(automatic);
         menu.Items.Add(new ToolStripSeparator());
@@ -109,17 +123,46 @@ internal sealed class SplitController : NativeWindow, IDisposable
         timer.Start();
     }
 
-    void Place(IntPtr window, bool right, Rectangle? beforeMaximize = null)
+    void Place(IntPtr window, bool right, Rectangle? beforeMaximize = null, Rectangle? workArea = null)
     {
         Rectangle original;
-        if (Desktop.Snap(window, right, out original) && Desktop.GetProp(window, marker) == IntPtr.Zero &&
-            Desktop.SetProp(window, marker, new IntPtr(1)))
+        Rectangle area = workArea ?? Screen.PrimaryScreen.WorkingArea;
+        if (!Desktop.Snap(window, right, area, out original)) return;
+        if (Desktop.GetProp(window, marker) == IntPtr.Zero && Desktop.SetProp(window, marker, new IntPtr(1)))
             restore[window] = beforeMaximize ?? original;
+        Desktop.Rect applied;
+        if (Desktop.GetWindowRect(window, out applied))
+            placed[window] = new Placement { Right=right, Applied=applied.Bounds,
+                WorkArea=area, BarHeight=WindowBar.PrimaryHeight };
     }
 
+    internal void UpdatePlacements(Rectangle area)
+    {
+        foreach (var window in placed.Keys.ToArray())
+        {
+            var saved = placed[window];
+            if (Desktop.IsIconic(window)) continue;
+            Desktop.Rect current;
+            if (Desktop.GetProp(window,marker)==IntPtr.Zero || !Desktop.Eligible(window) ||
+                Desktop.IsZoomed(window) || !Desktop.GetWindowRect(window,out current))
+            {
+                placed.Remove(window);
+                continue;
+            }
+            if (saved.WorkArea != area || saved.BarHeight != WindowBar.PrimaryHeight)
+                Place(window,saved.Right,null,area);
+            else if (current.Bounds != saved.Applied)
+                placed.Remove(window);
+        }
+    }
     void Observe(object sender, EventArgs args)
     {
-        if (++ticks == 100)
+        if (++ticks % 8 == 0)
+        {
+            UpdatePlacements(Screen.PrimaryScreen.WorkingArea);
+            desktop.Refresh();
+        }
+        if (ticks == 96)
         {
             ticks = 0;
             foreach (IntPtr handle in new List<IntPtr>(restore.Keys))
@@ -166,6 +209,7 @@ internal sealed class SplitController : NativeWindow, IDisposable
                 {
                     Desktop.RemoveProp(window, marker);
                     restore.Remove(window);
+                    placed.Remove(window);
                 }
             }
         }
@@ -174,6 +218,7 @@ internal sealed class SplitController : NativeWindow, IDisposable
     public void Dispose()
     {
         timer.Dispose();
+        desktop.Dispose();
         foreach (IntPtr window in restore.Keys) Desktop.RemoveProp(window, marker);
         for (int id = 1; id <= 3; id++) Desktop.UnregisterHotKey(Handle, id);
         tray.Dispose();
