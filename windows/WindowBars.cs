@@ -24,8 +24,25 @@ internal sealed class WindowBar : Form
     [DllImport("user32.dll")] static extern uint GetDpiForWindow(IntPtr window);
     [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr window);
     [DllImport("user32.dll")] static extern bool ShowWindowAsync(IntPtr window, int command);
-    internal static int PrimaryHeight = 36;
-    internal static int HeightFor(IntPtr window) { return (int)Math.Max(32, GetDpiForWindow(window) * 36 / 96); }
+    internal static int PrimaryHeight;
+    internal static int HeightFor(IntPtr window) { return (int)Math.Max(32, GetDpiForWindow(window) * 48 / 96); }
+
+    sealed class BarRenderer : ToolStripProfessionalRenderer
+    {
+        protected override void OnRenderToolStripBorder(ToolStripRenderEventArgs e) {}
+        protected override void OnRenderButtonBackground(ToolStripItemRenderEventArgs e)
+        {
+            var button = (ToolStripButton)e.Item;
+            if (button.Selected || button.Checked)
+            {
+                using (var brush = new SolidBrush(button.Selected ? Color.FromArgb(64,70,80) : Color.FromArgb(49,57,69)))
+                    e.Graphics.FillRectangle(brush,new Rectangle(2,3,button.Width-4,button.Height-6));
+            }
+            if (button.Checked)
+                using (var brush = new SolidBrush(Color.FromArgb(118,191,239)))
+                    e.Graphics.FillRectangle(brush,button.Width/3,button.Height-5,button.Width/3,3);
+        }
+    }
 
     readonly ToolStrip strip = new ToolStrip();
     readonly ToolStrip status = new ToolStrip();
@@ -35,29 +52,45 @@ internal sealed class WindowBar : Form
     [DllImport("user32.dll")] static extern void keybd_event(byte key, byte scan, uint flags, UIntPtr extra);
     readonly Dictionary<IntPtr, ToolStripButton> buttons = new Dictionary<IntPtr, ToolStripButton>();
     readonly string device;
+    readonly IntPtr shell;
+    readonly bool nativeSecondary;
+    readonly ToolStripButton launcher = new ToolStripButton();
+    int unit = 1;
     bool registered, positioning;
+    internal bool registeredAsAppBar { get { return registered; } }
     const int ShellCallback = 0x8401;
 
     internal WindowBar(Screen screen)
     {
         device = screen.DeviceName;
+        shell = ShellBars.Find(screen);
+        nativeSecondary = !screen.Primary && shell != IntPtr.Zero;
         Text = "UltraSplit taskbar";
         ShowInTaskbar = false;
         FormBorderStyle = FormBorderStyle.None;
         StartPosition = FormStartPosition.Manual;
         AutoScaleMode = AutoScaleMode.None;
-        BackColor = Color.FromArgb(35, 39, 45);
+        BackColor = Color.FromArgb(30, 33, 40);
         strip.Dock = DockStyle.Fill;
         strip.BackColor = BackColor;
         strip.ForeColor = Color.WhiteSmoke;
         strip.GripStyle = ToolStripGripStyle.Hidden;
-        strip.RenderMode = ToolStripRenderMode.System;
+        strip.Renderer = new BarRenderer();
         strip.ShowItemToolTips = true;
+        strip.AutoSize = false;
+        launcher.Text = "\uE71D";
+        launcher.AccessibleName = launcher.ToolTipText = "Open Start";
+        launcher.AutoToolTip = false;
+        launcher.Font = new Font("Segoe MDL2 Assets",15);
+        launcher.AutoSize = false;
+        launcher.Click += delegate { keybd_event(0x5B,0,0,UIntPtr.Zero); keybd_event(0x5B,0,2,UIntPtr.Zero); };
+        strip.Items.Add(launcher);
         Controls.Add(strip);
-        status.Dock = DockStyle.Right;
+        status.Dock = screen.Primary ? DockStyle.Left : DockStyle.Right;
+        status.AutoSize = false;
         status.LayoutStyle = ToolStripLayoutStyle.HorizontalStackWithOverflow;
         status.GripStyle = ToolStripGripStyle.Hidden;
-        status.RenderMode = ToolStripRenderMode.System;
+        status.Renderer = new BarRenderer();
         status.BackColor = BackColor;
         status.ForeColor = ForeColor = Color.WhiteSmoke;
         AddControl("\uE70E", "Focus Windows notification icons (Win+B)", delegate {
@@ -74,11 +107,13 @@ internal sealed class WindowBar : Form
             calendar.Show(status,new Point(status.Width,0),ToolStripDropDownDirection.AboveLeft);
         };
         status.Items.Add(clock);
-        clock.Text = DateTime.Now.ToShortTimeString();
+        clock.Text = DateTime.Now.ToShortTimeString()+"\n"+DateTime.Today.ToShortDateString();
         Controls.Add(status);
+        clock.Visible = !nativeSecondary;
+        strip.Visible = !nativeSecondary;
         Bounds = new Rectangle(screen.WorkingArea.Left,screen.WorkingArea.Bottom-36,screen.WorkingArea.Width,36);
         TopMost = true;
-        if (!screen.Primary)
+        if (!screen.Primary && !nativeSecondary)
         {
             var data = Data();
             registered = SHAppBarMessage(0, ref data) != UIntPtr.Zero;
@@ -119,6 +154,20 @@ internal sealed class WindowBar : Form
         try
         {
             int height = HeightFor(Handle);
+            float scale = Math.Max(1f,GetDpiForWindow(Handle)/96f);
+            unit = (int)Math.Round(24*scale);
+            strip.ImageScalingSize = new Size(unit,unit);
+            strip.Padding = new Padding(unit/4,0,unit/4,0);
+            status.Padding = new Padding(unit/3,0,unit/3,0);
+            launcher.Size = new Size(unit*2,height-4);
+            foreach (ToolStripItem item in status.Items)
+            {
+                item.AutoSize = false;
+                int width = item==clock ? Math.Max(TextRenderer.MeasureText(DateTime.Today.ToShortDateString(),clock.Font).Width,
+                    TextRenderer.MeasureText(DateTime.Now.ToShortTimeString(),clock.Font).Width)+unit : unit*4/3;
+                item.Size = new Size(width,height-4);
+            }
+            status.Width = status.Padding.Horizontal + status.Items.Cast<ToolStripItem>().Where(i=>i!=clock || !nativeSecondary).Sum(i=>i.Width+i.Margin.Horizontal)+unit/3;
             if (screen.Primary) PrimaryHeight = height;
             Rectangle area = screen.Primary ? Desktop.Half(screen.WorkingArea, true) : screen.WorkingArea;
             if (registered)
@@ -132,7 +181,31 @@ internal sealed class WindowBar : Form
                 area = data.Area.Bounds;
             }
             Rectangle target = new Rectangle(area.Left, area.Bottom-height, area.Width, height);
+            Desktop.Rect native;
+            if (shell!=IntPtr.Zero && Desktop.GetWindowRect(shell,out native) &&
+                native.Bounds.Width > native.Bounds.Height && native.Bottom==screen.Bounds.Bottom && native.Top>=screen.WorkingArea.Bottom-2)
+            {
+                int end = ShellBars.TrayStart(shell,native.Bounds,screen.Primary ? unit*11 : unit*5);
+                if (screen.Primary)
+                {
+                    int middle=screen.WorkingArea.Left+screen.WorkingArea.Width/2;
+                    if (end>middle+unit*2)
+                    {
+                        target=Rectangle.FromLTRB(middle-status.Width,native.Top,end,native.Bottom);
+                        PrimaryHeight=0;
+                    }
+                }
+                else
+                {
+                    // Keep the shortcuts close to the shell clock on high-DPI monitors.
+                    end=native.Right-Math.Max(96,TextRenderer.MeasureText(DateTime.Today.ToShortDateString(),clock.Font).Width+unit);
+                    int controlsHeight=Math.Min(native.Bounds.Height,Math.Max(32,TextRenderer.MeasureText("Ag",status.Font).Height*3));
+                    foreach (ToolStripItem item in status.Items) item.Height=controlsHeight-4;
+                    target=new Rectangle(end-status.Width,native.Top+(native.Bounds.Height-controlsHeight)/2,status.Width,controlsHeight);
+                }
+            }
             if (Bounds != target) Bounds = target;
+            ShellBars.KeepAboveShell(this,shell);
         }
         finally { positioning = false; }
     }
@@ -149,13 +222,15 @@ internal sealed class WindowBar : Form
 
     internal void UpdateTasks(List<WindowEntry> entries, IntPtr active, bool fullscreen)
     {
-        clock.Text = DateTime.Now.ToShortTimeString();
+        clock.Text = DateTime.Now.ToShortTimeString()+"\n"+DateTime.Today.ToShortDateString();
         clock.ToolTipText = DateTime.Today.ToLongDateString();
         if (Visible == fullscreen) Visible = !fullscreen;
+        if (nativeSecondary) return;
         var remaining = new HashSet<IntPtr>(entries.Select(e => e.Handle));
         foreach (var old in buttons.Keys.Where(h => !remaining.Contains(h)).ToArray())
         {
             strip.Items.Remove(buttons[old]);
+            if (buttons[old].Image!=null) buttons[old].Image.Dispose();
             buttons[old].Dispose();
             buttons.Remove(old);
         }
@@ -165,7 +240,7 @@ internal sealed class WindowBar : Form
             ToolStripButton button;
             if (!buttons.TryGetValue(handle, out button))
             {
-                button = new ToolStripButton { AutoSize = false, DisplayStyle = ToolStripItemDisplayStyle.Text,
+                button = new ToolStripButton { AutoSize = false, DisplayStyle = ToolStripItemDisplayStyle.Image, Image = ShellBars.AppIcon(handle,entry.Pid),
                     TextAlign = ContentAlignment.MiddleLeft, ForeColor = Color.WhiteSmoke };
                 button.Click += delegate {
                     if (Desktop.IsIconic(handle)) { ShowWindowAsync(handle, 9); SetForegroundWindow(handle); }
@@ -175,17 +250,21 @@ internal sealed class WindowBar : Form
                 buttons.Add(handle, button);
                 strip.Items.Add(button);
             }
-            button.Size = new Size(Math.Max(92, Math.Min(210, (Width-status.Width-30)/Math.Max(1,entries.Count)-4)), Height-4);
+            button.Size = new Size(unit*2, Height-4);
             button.Text = entry.Title.Replace("&","&&");
-            button.ToolTipText = entry.Title;
-            button.BackColor = handle == active ? Color.FromArgb(66,83,106) : BackColor;
+            button.AccessibleName = button.ToolTipText = entry.Title;
+            button.Checked = handle == active;
         }
     }
 
     protected override void Dispose(bool disposing)
     {
         if (registered) { registered = false; var data = Data(); SHAppBarMessage(1, ref data); }
-        if (disposing) calendar.Dispose();
+        if (disposing)
+        {
+            foreach (var button in buttons.Values) if (button.Image!=null) button.Image.Dispose();
+            calendar.Dispose();
+        }
         base.Dispose(disposing);
     }
 }
@@ -279,7 +358,7 @@ internal sealed class WindowDesktop : IDisposable
     internal void Refresh()
     {
         var screens = Screen.AllScreens;
-        string layout = string.Join("|",screens.Select(s => s.DeviceName+s.Primary+s.Bounds));
+        string layout = string.Join("|",screens.Select(s => s.DeviceName+s.Primary+s.Bounds+ShellBars.Find(s)));
         if (layout != topology)
         {
             foreach (var bar in bars.Values) bar.Dispose();
@@ -338,7 +417,7 @@ internal sealed class WindowDesktop : IDisposable
         {
             var tasks = windows.Values.Where(e=>e.VisibleOnDesktop && e.Title!=null && e.Device==screen.DeviceName && (!screen.Primary || e.Right)).ToList();
             var bar = bars[screen.DeviceName];
-            if (screen.Primary || bar.Height!=WindowBar.HeightFor(bar.Handle)) bar.Position(screen);
+            if (!bar.registeredAsAppBar || bar.Height!=WindowBar.HeightFor(bar.Handle)) bar.Position(screen);
             bars[screen.DeviceName].UpdateTasks(tasks,active,fullscreen.Contains(screen.DeviceName));
         }
 
