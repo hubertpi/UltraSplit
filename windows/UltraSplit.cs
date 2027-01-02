@@ -238,6 +238,7 @@ internal static class Program
         {
             try { using (var owner=Process.GetProcessById(pid)) owner.WaitForExit(); }
             catch (ArgumentException) {}
+            NativeLeft.Restore(pid);
             ShellBars.Restore(pid);
             return;
         }

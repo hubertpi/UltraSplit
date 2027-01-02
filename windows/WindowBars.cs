@@ -63,6 +63,9 @@ internal sealed class WindowBar : Form
     readonly bool rightHalf;
     internal Action RevealNotificationArea;
     readonly ToolStripButton launcher = new ToolStripButton();
+    readonly Panel trayHit=new Panel();
+    readonly NativeTray mirror=new NativeTray();
+    internal bool NativeMode;
     int unit = 1;
     uint renderedDpi;
     Font statusFont, symbolFont, startFont;
@@ -90,7 +93,7 @@ internal sealed class WindowBar : Form
         strip.Renderer = new BarRenderer();
         strip.ShowItemToolTips = true;
         strip.AutoSize = false;
-        launcher.Text = "\uE782";
+        launcher.Text = "Start";
         launcher.AccessibleName = launcher.ToolTipText = "Open Start";
         launcher.AutoToolTip = false;
 
@@ -120,6 +123,10 @@ internal sealed class WindowBar : Form
         status.Items.Add(clock);
         clock.Text = DateTime.Now.ToShortTimeString()+"\n"+DateTime.Today.ToShortDateString();
         Controls.Add(status);
+        trayHit.Visible=false;
+        trayHit.AccessibleName="Windows notification area";
+        trayHit.MouseUp+=delegate(object sender,MouseEventArgs e){mirror.Activate(trayHit,e);};
+        Controls.Add(trayHit);
         barMenu.Items.Add("Exit UltraSplit",null,delegate { Application.ExitThread(); });
         ContextMenuStrip=barMenu;
         strip.ContextMenuStrip=barMenu;
@@ -176,7 +183,7 @@ internal sealed class WindowBar : Form
                 var oldStart=startFont;
                 statusFont=new Font("Segoe UI",12*scale,GraphicsUnit.Pixel);
                 symbolFont=new Font("Segoe MDL2 Assets",14*scale,GraphicsUnit.Pixel);
-                startFont=new Font("Segoe MDL2 Assets",21*scale,GraphicsUnit.Pixel);
+                startFont=new Font("Segoe UI",14*scale,GraphicsUnit.Pixel);
                 launcher.Font=startFont;
                 launcher.ForeColor=Color.FromArgb(113,191,244);
                 foreach (ToolStripItem item in status.Items) item.Font=item==clock ? statusFont : symbolFont;
@@ -217,9 +224,38 @@ internal sealed class WindowBar : Form
                 native.Bottom==screen.Bounds.Bottom && native.Bounds.Height>2 && native.Bounds.Height<screen.Bounds.Height/4)
                 target=new Rectangle(screen.Bounds.Left,native.Top,screen.Bounds.Width,native.Bounds.Height);
             if (screen.Primary) target=Desktop.Half(target,rightHalf);
+            var primaryShell=ShellBars.Find(Screen.PrimaryScreen);
+            var tray=NativeTray.Locate(primaryShell);
+            bool useTray=NativeMode && tray.Width>0;
+            bool nativeRight=useTray && screen.Primary && rightHalf;
+            status.Visible=!useTray;
+            strip.Visible=!useTray || !screen.Primary || rightHalf;
+            int trayWidth=0;
+            if(useTray)
+            {
+                trayWidth=(int)Math.Round(tray.Width*(double)height/tray.Height);
+                if(screen.Primary && !rightHalf)target=Rectangle.FromLTRB(target.Right-tray.Width,target.Top,target.Right,target.Bottom);
+                if(nativeRight)target.Width-=tray.Width;
+            }
             if (Bounds != target) Bounds = target;
+            if(useTray && !nativeRight)
+            {
+                trayHit.Bounds=new Rectangle(ClientSize.Width-trayWidth,0,trayWidth,ClientSize.Height);
+                trayHit.Visible=true;
+                trayHit.BringToFront();
+                if(strip.Visible) strip.Padding=new Padding(unit/4,0,trayWidth+unit/4,0);
+                mirror.Connect(this,trayHit.Bounds,primaryShell,tray);
+            }
+            else {trayHit.Visible=false;mirror.Dispose();}
         }
         finally { positioning = false; }
+    }
+
+    internal void RefreshMirror(Screen screen)
+    {
+        var source=ShellBars.Find(Screen.PrimaryScreen);
+        var tray=NativeTray.Locate(source);
+        if(tray.Height>0 && trayHit.Width!=(int)Math.Round(tray.Width*(double)Height/tray.Height))Position(screen);
     }
 
     protected override void WndProc(ref Message message)
@@ -283,6 +319,7 @@ internal sealed class WindowBar : Form
         {
             foreach (var button in buttons.Values) if (button.Image!=null) button.Image.Dispose();
             calendar.Dispose();
+            mirror.Dispose();
             barMenu.Dispose();
             DisposeFonts();
         }
@@ -316,6 +353,7 @@ internal sealed class WindowDesktop : IDisposable
     readonly Dictionary<string,WindowBar> bars = new Dictionary<string,WindowBar>();
     readonly int ownPid = Process.GetCurrentProcess().Id;
     readonly RegistryKey positions;
+    readonly NativeLeft nativeLeft;
     WindowBar left;
     DateTime showNativeUntil;
     string topology = "";
@@ -327,6 +365,7 @@ internal sealed class WindowDesktop : IDisposable
     internal WindowDesktop(string registryPath)
     {
 
+        nativeLeft=new NativeLeft(ownPid);
         positions = Registry.CurrentUser.CreateSubKey(registryPath);
     }
 
@@ -449,7 +488,12 @@ internal sealed class WindowDesktop : IDisposable
         },IntPtr.Zero);
         foreach (var handle in windows.Keys.Where(h=>!seen.Contains(h)).ToArray()) windows.Remove(handle);
         bool showNative=DateTime.UtcNow<showNativeUntil;
-        foreach (var screen in screens) ShellBars.SetShellVisibility(screen,showNative,ownPid);
+        var primary=Screen.PrimaryScreen;
+        var explorer=ShellBars.Find(primary);
+        ShellBars.SetShellVisibility(primary,true,ownPid);
+        bool native=nativeLeft.Arrange(explorer,primary.Bounds,NativeTray.Locate(explorer));
+        foreach(var screen in screens) ShellBars.SetShellVisibility(screen,showNative || (native && screen.Primary),ownPid);
+        nativeLeft.Route(native ? windows.Values.Where(e=>e.VisibleOnDesktop && (e.Device!=primary.DeviceName || e.Right)).Select(e=>e.Handle) : Enumerable.Empty<IntPtr>());
         foreach (var screen in screens)
         {
             var tasks = windows.Values.Where(e=>e.VisibleOnDesktop && e.Title!=null && e.Device==screen.DeviceName && (!screen.Primary || e.Right)).ToList();
@@ -459,10 +503,14 @@ internal sealed class WindowDesktop : IDisposable
             if (screen.Primary)
             {
                 var local=windows.Values.Where(e=>e.VisibleOnDesktop && e.Device==screen.DeviceName && !e.Right).ToList();
+                left.NativeMode=native;
                 left.Position(screen);
                 left.UpdateTasks(local,active,reveal || fullscreen.Contains(screen.DeviceName));
             }
-            if (!bar.registeredAsAppBar || bar.Height!=(int)(48*WindowBar.ScreenDpi(screen)/96)) bar.Position(screen);
+            bool modeChanged=bar.NativeMode!=native;
+            bar.NativeMode=native;
+            if (!bar.registeredAsAppBar || modeChanged || bar.Height!=(int)(48*WindowBar.ScreenDpi(screen)/96)) bar.Position(screen);
+            else if(native) bar.RefreshMirror(screen);
             bars[screen.DeviceName].UpdateTasks(tasks,active,reveal || fullscreen.Contains(screen.DeviceName));
         }
 
@@ -490,6 +538,7 @@ internal sealed class WindowDesktop : IDisposable
     public void Dispose()
     {
         if (left!=null) left.Dispose();
+        nativeLeft.Dispose();
         ShellBars.Restore(ownPid);
         foreach(var bar in bars.Values) bar.Dispose();
         positions.Dispose();

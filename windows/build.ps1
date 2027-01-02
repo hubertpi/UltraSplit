@@ -6,6 +6,7 @@ if (!(Test-Path $compiler)) {
 }
 $null = New-Item -ItemType Directory -Force $OutputDirectory
 $exe = Join-Path $OutputDirectory 'UltraSplit.exe'
-& $compiler /nologo /target:winexe /platform:anycpu /optimize+ "/out:$exe" "/win32manifest:$PSScriptRoot\app.manifest" /r:System.Windows.Forms.dll /r:System.Drawing.dll "$PSScriptRoot\UltraSplit.cs" "$PSScriptRoot\WindowBars.cs" "$PSScriptRoot\ShellBars.cs"
+$wpf = Join-Path (Split-Path $compiler) WPF
+& $compiler "/r:$wpf\UIAutomationClient.dll" "/r:$wpf\UIAutomationTypes.dll" "/r:$wpf\WindowsBase.dll" /nologo /target:winexe /platform:anycpu /optimize+ "/out:$exe" "/win32manifest:$PSScriptRoot\app.manifest" /r:System.Windows.Forms.dll /r:System.Drawing.dll "$PSScriptRoot\UltraSplit.cs" "$PSScriptRoot\WindowBars.cs" "$PSScriptRoot\ShellBars.cs" "$PSScriptRoot\NativeTray.cs"
 if ($LASTEXITCODE) { throw 'UltraSplit build failed' }
 Write-Output $exe

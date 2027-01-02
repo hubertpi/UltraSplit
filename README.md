@@ -20,9 +20,11 @@ From the repository root, build and launch the portable app in Windows PowerShel
 | Use only the placement shortcuts | Right-click the UltraSplit notification icon and clear **Split when maximizing** for this session. |
 | Quit | Choose **Exit UltraSplit** in the tray menu. |
 
-UltraSplit shows two adjacent taskbars at the bottom of the primary display and one taskbar per additional monitor. Each running window has a button on its own monitor. On the primary display its horizontal center selects the half. Dragging a window across the midpoint or onto another display moves its button. Minimized windows stay in their last region. Hover an app icon for its window title.
+On a primary display with a bottom-aligned Windows taskbar, Explorer supplies the left half’s Start button, pinned apps and running-window buttons. UltraSplit limits Explorer’s visible region and places the right-hand window list beside it. Additional monitors get their own app bars. Window centers determine the owning half. Dragging a window between regions transfers its button, and minimized windows retain their previous region.
 
-Each bar includes Start, the local window list, network and sound shortcuts, and a clock with a calendar. The chevron temporarily reveals Explorer’s notification area for ten seconds. UltraSplit hides Explorer’s taskbars while managing the desktop and restores them on exit. A separate recovery process also restores them if the manager terminates unexpectedly. Right-click the bar and choose **Exit UltraSplit** to return to Explorer. Close DisplayFusion before running UltraSplit so only one app manages the desktop.
+Explorer’s original notification area stays at the far right of the primary display. The left half and other monitors show a live, DPI-scaled view of that area, including promoted app icons, overflow, network, volume, date and time. Click a mirrored control to invoke its Windows action. Flyouts open at Explorer’s native tray location. Right-clicks are forwarded at the corresponding native icon. UltraSplit uses its independent taskbars if the native tray layout is unavailable. Close DisplayFusion before starting UltraSplit.
+
+Right-click the background of an UltraSplit bar and choose **Exit UltraSplit** to restore Explorer’s full taskbar. A recovery process restores the window region and migrated task buttons after an unexpected exit.
 
 UltraSplit recalculates the midpoint from the current primary work area. When the resolution, scaling, or available taskbar space changes, windows placed with UltraSplit refit their assigned half. Manually moving or resizing a placed window releases it from that half. The bars follow the current monitor layout.
 
